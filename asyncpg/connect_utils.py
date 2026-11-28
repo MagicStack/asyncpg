@@ -279,6 +279,33 @@ def _dot_postgresql_path(filename) -> typing.Optional[pathlib.Path]:
     return (homedir / '.postgresql' / filename).resolve()
 
 
+def _parse_dsn(dsn):
+    try:
+        return urllib.parse.urlparse(dsn)
+    except ValueError:
+        scheme, sep, rest = dsn.partition('://')
+        if not sep or scheme.lower() not in {'postgresql', 'postgres'}:
+            raise
+
+        netloc, *suffix = re.split(r'([/?#])', rest, maxsplit=1)
+        userinfo, at, hostlist = netloc.rpartition('@')
+        hosts = hostlist.split(',')
+        if len(hosts) < 2 or not all(hosts):
+            raise
+
+        # urllib validates the authority as a single host and port.
+        for host in hosts:
+            name, colon, port = host.rpartition(':')
+            if colon and ']' not in port:
+                decoded_port = urllib.parse.unquote(port)
+                if decoded_port.isascii() and decoded_port.isdecimal():
+                    host = name + colon + decoded_port
+            urllib.parse.urlparse(f'{scheme}://{userinfo}{at}{host}')
+
+        parsed = urllib.parse.urlparse(f'{scheme}://{"".join(suffix)}')
+        return parsed._replace(netloc=netloc)
+
+
 def _parse_connect_dsn_and_args(*, dsn, host, port, user,
                                 password, passfile, database, ssl,
                                 service, servicefile,
@@ -292,7 +319,7 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
     sslnegotiation = None
 
     if dsn:
-        parsed = urllib.parse.urlparse(dsn)
+        parsed = _parse_dsn(dsn)
 
         query = None
         if parsed.query:
