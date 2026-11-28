@@ -716,6 +716,18 @@ class TestConnectParams(tb.TestCase):
         },
 
         {
+            'name': 'dsn_multi_host_mixed_ipv6_and_ipv4',
+            'dsn': 'postgresql://user@[::1]:1111,127.0.0.1/d%62'
+                   '?application_name=test',
+            'result': ([('::1', 1111), ('127.0.0.1', 5432)], {
+                'database': 'db',
+                'user': 'user',
+                'server_settings': {'application_name': 'test'},
+                'target_session_attrs': 'any',
+            })
+        },
+
+        {
             'name': 'target_session_attrs',
             'dsn': 'postgresql://user@host1:1111,host2:2222/db'
                    '?target_session_attrs=read-only',
