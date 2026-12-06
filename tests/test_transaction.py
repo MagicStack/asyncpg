@@ -159,6 +159,67 @@ class TestTransaction(tb.ConnectedTestCase):
                 async with tr:
                     pass
 
+    async def test_transaction_commit_when_server_rolls_back(self):
+        await self.con.execute('''
+            CREATE TABLE commit_rb (name text);
+        ''')
+        try:
+            tr = self.con.transaction()
+            await tr.start()
+            await self.con.execute(
+                "INSERT INTO commit_rb (name) VALUES ('explicit')")
+            with self.assertRaises(asyncpg.DivisionByZeroError):
+                await self.con.execute('SELECT 1 / 0')
+
+            with self.assertRaisesRegex(
+                    asyncpg.InterfaceError,
+                    'rolled the transaction back'):
+                await tr.commit()
+
+            self.assertTrue(repr(tr).startswith(
+                '<asyncpg.Transaction state:rolledback'))
+            self.assertIsNone(self.con._top_xact)
+            self.assertFalse(self.con.is_in_transaction())
+            with self.assertRaisesRegex(
+                    asyncpg.InterfaceError,
+                    'already rolled back'):
+                await tr.rollback()
+            self.assertEqual(
+                await self.con.fetchval('SELECT count(*) FROM commit_rb'),
+                0)
+
+            with self.assertRaisesRegex(
+                    asyncpg.InterfaceError,
+                    'rolled the transaction back'):
+                async with self.con.transaction():
+                    await self.con.execute(
+                        "INSERT INTO commit_rb (name) VALUES ('managed')")
+                    with self.assertRaises(asyncpg.DivisionByZeroError):
+                        await self.con.execute('SELECT 1 / 0')
+
+            self.assertIsNone(self.con._top_xact)
+            self.assertFalse(self.con.is_in_transaction())
+            self.assertEqual(
+                await self.con.fetchval(
+                    "SELECT count(*) FROM commit_rb WHERE name = 'managed'"),
+                0)
+
+            async with self.con.transaction():
+                await self.con.execute(
+                    "INSERT INTO commit_rb (name) VALUES ('control')")
+                with self.assertRaises(asyncpg.DivisionByZeroError):
+                    async with self.con.transaction():
+                        await self.con.execute('SELECT 1 / 0')
+
+            self.assertEqual(
+                await self.con.fetchval(
+                    "SELECT count(*) FROM commit_rb WHERE name = 'control'"),
+                1)
+        finally:
+            if self.con.is_in_transaction():
+                await self.con.execute('ROLLBACK')
+            await self.con.execute('DROP TABLE commit_rb')
+
     async def test_transaction_within_manual_transaction(self):
         self.assertIsNone(self.con._top_xact)
         self.assertFalse(self.con.is_in_transaction())
