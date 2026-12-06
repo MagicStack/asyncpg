@@ -184,12 +184,19 @@ class Transaction(connresource.ConnectionResource):
             query = 'COMMIT;'
 
         try:
-            await self._connection.execute(query)
+            result = await self._connection.execute(query)
         except BaseException:
             self._state = TransactionState.FAILED
             raise
-        else:
-            self._state = TransactionState.COMMITTED
+
+        # An aborted transaction cannot be committed. PostgreSQL completes
+        # COMMIT with the command tag ROLLBACK and discards the changes.
+        if not self._nested and result == 'ROLLBACK':
+            self._state = TransactionState.ROLLEDBACK
+            raise apg_errors.InterfaceError(
+                'cannot commit; the server rolled the transaction back')
+
+        self._state = TransactionState.COMMITTED
 
     async def __rollback(self):
         self.__check_state('rollback')
@@ -212,7 +219,11 @@ class Transaction(connresource.ConnectionResource):
 
     @connresource.guarded
     async def commit(self):
-        """Exit the transaction or savepoint block and commit changes."""
+        """Exit the transaction or savepoint block and commit changes.
+
+        Raises ``InterfaceError`` if the server answers ``COMMIT`` with
+        ``ROLLBACK`` because an earlier statement failed.
+        """
         if self._managed:
             raise apg_errors.InterfaceError(
                 'cannot manually commit from within an `async with` block')

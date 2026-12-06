@@ -451,11 +451,13 @@ class TestPrepare(tb.ConnectedTestCase):
 
         # Try a cursor/timeout combination. Cursors should always use
         # named prepared statements.
-        async with self.con.transaction():
-            with self.assertRaises(asyncio.TimeoutError):
-                async for _ in self.con.cursor(   # NOQA
-                        'select pg_sleep(10)', timeout=0.1):
-                    pass
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                with self.assertRaises(asyncio.TimeoutError):
+                    async for _ in self.con.cursor(   # NOQA
+                            'select pg_sleep(10)', timeout=0.1):
+                        pass
 
         # Check that we can run queries after a failed cursor
         # operation.

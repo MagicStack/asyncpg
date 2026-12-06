@@ -58,11 +58,13 @@ class TestTimeout(tb.ConnectedTestCase):
         self.assertEqual(await self.con.fetch('select 1'), [(1,)])
 
         st = await self.con.prepare('select pg_sleep(10)', timeout=0.1)
-        async with self.con.transaction():
-            cur = await st.cursor()
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                await cur.fetch(1, timeout=0.1)
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                cur = await st.cursor()
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    await cur.fetch(1, timeout=0.1)
         self.assertEqual(await self.con.fetch('select 1'), [(1,)])
 
     async def test_timeout_05(self):
@@ -75,40 +77,50 @@ class TestTimeout(tb.ConnectedTestCase):
             self.assertEqual(await self.con.fetch('SELECT 1'), [(1,)])
 
     async def test_timeout_06(self):
-        async with self.con.transaction():
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                async for _ in self.con.cursor(   # NOQA
-                        'select pg_sleep(10)', timeout=0.1):
-                    pass
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    async for _ in self.con.cursor(   # NOQA
+                            'select pg_sleep(10)', timeout=0.1):
+                        pass
         self.assertEqual(await self.con.fetch('select 1'), [(1,)])
 
-        async with self.con.transaction():
-            cur = await self.con.cursor('select pg_sleep(10)')
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                await cur.fetch(1, timeout=0.1)
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                cur = await self.con.cursor('select pg_sleep(10)')
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    await cur.fetch(1, timeout=0.1)
 
-        async with self.con.transaction():
-            cur = await self.con.cursor('select pg_sleep(10)')
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                await cur.forward(1, timeout=1e-10)
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                cur = await self.con.cursor('select pg_sleep(10)')
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    await cur.forward(1, timeout=1e-10)
 
-        async with self.con.transaction():
-            cur = await self.con.cursor('select pg_sleep(10)')
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                await cur.fetchrow(timeout=0.1)
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                cur = await self.con.cursor('select pg_sleep(10)')
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    await cur.fetchrow(timeout=0.1)
 
-        async with self.con.transaction():
-            cur = await self.con.cursor('select pg_sleep(10)')
-            with self.assertRaises(asyncio.TimeoutError), \
-                    self.assertRunUnder(MAX_RUNTIME):
-                await cur.fetchrow(timeout=0.1)
+        with self.assertRaisesRegex(
+                asyncpg.InterfaceError, 'rolled the transaction back'):
+            async with self.con.transaction():
+                cur = await self.con.cursor('select pg_sleep(10)')
+                with self.assertRaises(asyncio.TimeoutError), \
+                        self.assertRunUnder(MAX_RUNTIME):
+                    await cur.fetchrow(timeout=0.1)
 
-            with self.assertRaises(asyncpg.InFailedSQLTransactionError):
-                await cur.fetch(1)
+                with self.assertRaises(asyncpg.InFailedSQLTransactionError):
+                    await cur.fetch(1)
 
         self.assertEqual(await self.con.fetch('select 1'), [(1,)])
 
