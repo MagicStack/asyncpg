@@ -190,8 +190,10 @@ class PoolConnectionHolder:
 
         elif self._generation != self._pool._generation:
             # Connections have been expired, re-connect the holder.
-            self._pool._loop.create_task(
-                self._con.close(timeout=self._timeout))
+            # The connection is idle, so terminate it synchronously:
+            # closing it in a detached task could outlive the event
+            # loop and leave the connection open (cf. #1380).
+            self._con.terminate()
             self._con = None
             await self.connect()
 

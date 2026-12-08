@@ -1678,3 +1678,55 @@ class TestHotStandby(tb.HotStandbyTestCase):
                 self.assertEqual(await cursor.fetchrow(), (1,))
         finally:
             await con.close()
+
+
+class TestPoolConnectionHolder(tb.TestCase):
+
+    async def test_acquire_terminates_expired_connection(self):
+        # An expired (older-generation) connection must be terminated
+        # synchronously when its holder is re-acquired.  Closing it in
+        # a detached task could outlive the event loop and leave the
+        # connection open (cf. #1380, which fixed the same pattern for
+        # rejected target_session_attrs candidates).
+        loop = asyncio.get_running_loop()
+
+        async def blocking_close(*args, **kwargs):
+            await asyncio.sleep(3600)
+
+        old_con = mock.Mock()
+        old_con.is_closed = mock.Mock(return_value=False)
+        old_con.close = mock.AsyncMock(side_effect=blocking_close)
+        old_con.terminate = mock.Mock()
+
+        new_con = mock.Mock()
+        new_con.is_closed = mock.Mock(return_value=False)
+
+        pool = mock.Mock()
+        pool._generation = 1
+        pool._loop = loop
+        pool.is_closing = mock.Mock(return_value=False)
+        pool._get_new_connection = mock.AsyncMock(return_value=new_con)
+        pool._schedule_min_size_maintenance = mock.Mock()
+
+        holder = pg_pool.PoolConnectionHolder(
+            pool, max_queries=1000, setup=None, max_inactive_time=0)
+        holder._con = old_con
+        holder._generation = 0  # stale: pool is at generation 1
+
+        tasks_before = set(asyncio.all_tasks())
+        try:
+            proxy = await holder.acquire()
+        finally:
+            # Do not leave a detached close() task behind if the
+            # behaviour regresses: it would sleep for an hour.
+            for task in set(asyncio.all_tasks()) - tasks_before:
+                if task is not asyncio.current_task():
+                    task.cancel()
+
+        self.assertIs(holder._con, new_con)
+        self.assertIs(proxy._con, new_con)
+        old_con.terminate.assert_called_once_with()
+        old_con.close.assert_not_called()
+        new_tasks = [t for t in set(asyncio.all_tasks()) - tasks_before
+                     if t is not asyncio.current_task()]
+        self.assertEqual(new_tasks, [])
