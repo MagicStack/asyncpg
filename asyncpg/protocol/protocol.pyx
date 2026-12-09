@@ -998,6 +998,13 @@ cdef class BaseProtocol(CoreProtocol):
                or sock.family != socket.AF_UNIX)):
             sock.setsockopt(socket.IPPROTO_TCP,
                             socket.TCP_NODELAY, 1)
+            # Like libpq, tcp_user_timeout has no effect where the
+            # platform lacks TCP_USER_TIMEOUT.
+            if (self.con_params.tcp_user_timeout is not None and
+                    hasattr(socket, 'TCP_USER_TIMEOUT')):
+                sock.setsockopt(socket.IPPROTO_TCP,
+                                socket.TCP_USER_TIMEOUT,
+                                self.con_params.tcp_user_timeout)
 
         try:
             self._connect()

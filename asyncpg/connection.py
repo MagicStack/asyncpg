@@ -2132,7 +2132,8 @@ async def connect(dsn=None, *,
                   server_settings=None,
                   target_session_attrs=None,
                   krbsrvname=None,
-                  gsslib=None):
+                  gsslib=None,
+                  tcp_user_timeout=None):
     r"""A coroutine to establish a connection to a PostgreSQL server.
 
     The connection parameters may be specified either as a connection
@@ -2390,6 +2391,21 @@ async def connect(dsn=None, *,
         GSS library to use for GSSAPI/SSPI authentication. Can be 'gssapi'
         or 'sspi'. Defaults to 'sspi' on Windows and 'gssapi' otherwise.
 
+    :param int tcp_user_timeout:
+        Milliseconds that transmitted data may remain unacknowledged
+        before the operating system closes the connection, as libpq's
+        ``tcp_user_timeout``.  A query sent on a connection to a server
+        that has gone away without a reset then fails with
+        :exc:`~asyncpg.exceptions.ConnectionDoesNotExistError` after about
+        this long, instead of waiting for the operating system's
+        retransmissions to run out.  It does not cover a connection that
+        has nothing left to send and only waits for a reply.  It is also
+        applied to the connections that send cancel requests.  ``0`` and
+        ``None`` (the default) keep the system default.  If not specified,
+        the value parsed from the *dsn* argument or a service file is used.
+        It has no effect on Unix-domain sockets or on systems without
+        ``TCP_USER_TIMEOUT``, such as macOS and Windows.
+
     :return: A :class:`~asyncpg.connection.Connection` instance.
 
     Example:
@@ -2472,6 +2488,13 @@ async def connect(dsn=None, *,
        SSL contexts created by asyncpg now set the ``postgresql`` ALPN
        protocol, which PostgreSQL 17+ requires for direct SSL connections.
 
+    .. versionchanged:: 0.33.0
+       Added the *tcp_user_timeout* parameter.  The ``tcp_user_timeout``
+       option in the *dsn* argument now sets this client-side timeout,
+       as in libpq, instead of the server's ``tcp_user_timeout`` setting;
+       pass ``server_settings={'tcp_user_timeout': ...}`` to set the
+       server's.
+
     .. _SSLContext: https://docs.python.org/3/library/ssl.html#ssl.SSLContext
     .. _create_default_context:
         https://docs.python.org/3/library/ssl.html#ssl.create_default_context
@@ -2518,6 +2541,7 @@ async def connect(dsn=None, *,
             target_session_attrs=target_session_attrs,
             krbsrvname=krbsrvname,
             gsslib=gsslib,
+            tcp_user_timeout=tcp_user_timeout,
         )
 
 

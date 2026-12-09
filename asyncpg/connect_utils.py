@@ -72,6 +72,7 @@ _ConnectionParameters = collections.namedtuple(
         'target_session_attrs',
         'krbsrvname',
         'gsslib',
+        'tcp_user_timeout',
     ])
 
 
@@ -283,7 +284,8 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
                                 password, passfile, database, ssl,
                                 service, servicefile,
                                 direct_tls, server_settings,
-                                target_session_attrs, krbsrvname, gsslib):
+                                target_session_attrs, krbsrvname, gsslib,
+                                tcp_user_timeout):
     # `auth_hosts` is the version of host information for the purposes
     # of reading the pgpass file.
     auth_hosts = None
@@ -436,6 +438,11 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
                 if krbsrvname is None:
                     krbsrvname = val
 
+            if 'tcp_user_timeout' in query:
+                val = query.pop('tcp_user_timeout')
+                if tcp_user_timeout is None:
+                    tcp_user_timeout = val
+
             if 'gsslib' in query:
                 val = query.pop('gsslib')
                 if gsslib is None:
@@ -552,6 +559,11 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
                     val = service_params.pop('krbsrvname')
                     if krbsrvname is None:
                         krbsrvname = val
+
+                if 'tcp_user_timeout' in service_params:
+                    val = service_params.pop('tcp_user_timeout')
+                    if tcp_user_timeout is None:
+                        tcp_user_timeout = val
 
                 if 'gsslib' in service_params:
                     val = service_params.pop('gsslib')
@@ -866,12 +878,28 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
             "gsslib parameter must be either 'gssapi' or 'sspi'"
             ", got {!r}".format(gsslib))
 
+    if tcp_user_timeout is not None:
+        try:
+            if (isinstance(tcp_user_timeout, bool) or
+                    not isinstance(tcp_user_timeout, (int, str))):
+                raise ValueError
+            value = int(tcp_user_timeout)
+            if not 0 <= value <= 2 ** 31 - 1:
+                raise ValueError
+        except ValueError:
+            raise exceptions.ClientConfigurationError(
+                'tcp_user_timeout is expected to be an integer from 0 '
+                'to 2147483647, got {!r}'.format(tcp_user_timeout)
+            ) from None
+        tcp_user_timeout = value
+
     params = _ConnectionParameters(
         user=user, password=password, database=database, ssl=ssl,
         sslmode=sslmode, ssl_negotiation=sslneg,
         server_settings=server_settings,
         target_session_attrs=target_session_attrs,
-        krbsrvname=krbsrvname, gsslib=gsslib)
+        krbsrvname=krbsrvname, gsslib=gsslib,
+        tcp_user_timeout=tcp_user_timeout)
 
     return addrs, params
 
@@ -883,7 +911,7 @@ def _parse_connect_arguments(*, dsn, host, port, user, password, passfile,
                              max_cacheable_statement_size,
                              ssl, direct_tls, server_settings,
                              target_session_attrs, krbsrvname, gsslib,
-                             service, servicefile):
+                             tcp_user_timeout, service, servicefile):
     local_vars = locals()
     for var_name in {'max_cacheable_statement_size',
                      'max_cached_statement_lifetime',
@@ -914,6 +942,7 @@ def _parse_connect_arguments(*, dsn, host, port, user, password, passfile,
         server_settings=server_settings,
         target_session_attrs=target_session_attrs,
         krbsrvname=krbsrvname, gsslib=gsslib,
+        tcp_user_timeout=tcp_user_timeout,
         service=service, servicefile=servicefile)
 
     config = _ClientConfiguration(
@@ -1340,6 +1369,9 @@ async def _cancel(*, loop, addr, params: _ConnectionParameters,
                     CancelProto, *addr)
                 _set_nodelay(_get_socket(tr))
 
+            if params.tcp_user_timeout is not None:
+                _set_tcp_user_timeout(_get_socket(tr), params.tcp_user_timeout)
+
         # Pack a CancelRequest message
         msg = struct.pack('!llll', 16, 80877102, backend_pid, backend_secret)
 
@@ -1362,6 +1394,16 @@ def _get_socket(transport):
 def _set_nodelay(sock):
     if not hasattr(socket, 'AF_UNIX') or sock.family != socket.AF_UNIX:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+def _set_tcp_user_timeout(sock, timeout_ms):
+    # Like libpq, this has no effect where TCP_USER_TIMEOUT is not
+    # available, and none on Unix-domain sockets.
+    if not hasattr(socket, 'TCP_USER_TIMEOUT'):
+        return
+    if hasattr(socket, 'AF_UNIX') and sock.family == socket.AF_UNIX:
+        return
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, timeout_ms)
 
 
 def _create_future(loop):

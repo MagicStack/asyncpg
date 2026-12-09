@@ -103,6 +103,15 @@ def mock_dev_null_home_dir():
         yield
 
 
+def assert_tcp_user_timeout(testcase, con, expected):
+    if not hasattr(socket, 'TCP_USER_TIMEOUT'):
+        return
+    sock = con._transport.get_extra_info('socket')
+    testcase.assertEqual(
+        sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT),
+        expected)
+
+
 class TestSettings(tb.ConnectedTestCase):
 
     async def test_get_settings_01(self):
@@ -795,6 +804,65 @@ class TestConnectParams(tb.TestCase):
         },
 
         {
+            'name': 'tcp_user_timeout',
+            'dsn': 'postgresql://user@host/db?tcp_user_timeout=30000',
+            'result': ([('host', 5432)], {
+                'database': 'db',
+                'user': 'user',
+                'target_session_attrs': 'any',
+                'tcp_user_timeout': 30000,
+            })
+        },
+
+        {
+            'name': 'tcp_user_timeout_2',
+            'dsn': 'postgresql://user@host/db?tcp_user_timeout=30000',
+            'tcp_user_timeout': 5000,
+            'result': ([('host', 5432)], {
+                'database': 'db',
+                'user': 'user',
+                'target_session_attrs': 'any',
+                'tcp_user_timeout': 5000,
+            })
+        },
+
+        {
+            'name': 'tcp_user_timeout_zero',
+            'dsn': 'postgresql://user@host/db',
+            'tcp_user_timeout': 0,
+            'result': ([('host', 5432)], {
+                'database': 'db',
+                'user': 'user',
+                'target_session_attrs': 'any',
+                'tcp_user_timeout': 0,
+            })
+        },
+
+        {
+            'name': 'tcp_user_timeout_max',
+            'dsn': 'postgresql://user@host/db?tcp_user_timeout=2147483647',
+            'result': ([('host', 5432)], {
+                'database': 'db',
+                'user': 'user',
+                'target_session_attrs': 'any',
+                'tcp_user_timeout': 2147483647,
+            })
+        },
+
+        *[
+            {
+                'name': 'tcp_user_timeout_invalid_{!r}'.format(value),
+                'dsn': 'postgresql://user@host/db',
+                'tcp_user_timeout': value,
+                'error': (
+                    exceptions.ClientConfigurationError,
+                    'tcp_user_timeout is expected to be an integer'
+                ),
+            }
+            for value in (-1, '-1', 2147483648, 1.9, '1.9', True, 'soon')
+        ],
+
+        {
             'name': 'gsslib',
             'dsn': f'postgresql://user@host/db?gsslib={OTHER_GSSLIB}',
             'env': {
@@ -1160,6 +1228,7 @@ class TestConnectParams(tb.TestCase):
         target_session_attrs = testcase.get('target_session_attrs')
         krbsrvname = testcase.get('krbsrvname')
         gsslib = testcase.get('gsslib')
+        tcp_user_timeout = testcase.get('tcp_user_timeout')
         service = testcase.get('service')
         servicefile = testcase.get('servicefile')
 
@@ -1188,6 +1257,7 @@ class TestConnectParams(tb.TestCase):
                 server_settings=server_settings,
                 target_session_attrs=target_session_attrs,
                 krbsrvname=krbsrvname, gsslib=gsslib,
+                tcp_user_timeout=tcp_user_timeout,
                 service=service, servicefile=servicefile)
 
             params = {
@@ -1280,6 +1350,7 @@ password=test_password
 target_session_attrs=primary
 krbsrvname=fakekrbsrvname
 gsslib=sspi
+tcp_user_timeout=6666
 
 [test_service_database]
 port=5433
@@ -1309,6 +1380,7 @@ gsslib=sspi
                         'target_session_attrs': 'primary',
                         'krbsrvname': 'fakekrbsrvname',
                         'gsslib': 'sspi',
+                        'tcp_user_timeout': 6666,
                     }
                 )
             })
@@ -1346,12 +1418,16 @@ gsslib=sspi
                         'target_session_attrs': 'primary',
                         'krbsrvname': 'fakekrbsrvname',
                         'gsslib': 'sspi',
+                        'tcp_user_timeout': 6666,
                     }
                 )
             })
             # Test that dsn params overwrite service file
             self.run_testcase({
-                'dsn': 'postgresql://?service={}&dbname={}'.format(
+                'dsn': (
+                    'postgresql://?service={}&dbname={}'
+                    '&tcp_user_timeout=7777'
+                ).format(
                     "test_service_dbname", "test_dbname_dsn"
                 ),
                 'env': {
@@ -1366,6 +1442,7 @@ gsslib=sspi
                         'target_session_attrs': 'primary',
                         'krbsrvname': 'fakekrbsrvname',
                         'gsslib': 'sspi',
+                        'tcp_user_timeout': 7777,
                     }
                 )
             })
@@ -1781,6 +1858,16 @@ class TestConnection(tb.ConnectedTestCase):
                 # cancellation, even if the transport closes afterwards.
                 await asyncio.sleep(0)
                 gc.collect()
+
+    async def test_connection_tcp_user_timeout(self):
+        # Where TCP_USER_TIMEOUT is missing, the option must be harmless.
+        con = await self.connect(
+            host='127.0.0.1', ssl=False, tcp_user_timeout=12345)
+        try:
+            self.assertEqual(await con.fetchval('SELECT 1'), 1)
+            assert_tcp_user_timeout(self, con, 12345)
+        finally:
+            await con.close()
 
     async def test_connection_isinstance(self):
         self.assertTrue(isinstance(self.con, pg_connection.Connection))
@@ -2417,6 +2504,21 @@ class TestSSLConnection(BaseTestSSLConnection):
 
         try:
             await self._test_cancellation_recovery(con)
+        finally:
+            await con.close()
+
+    async def test_ssl_connection_tcp_user_timeout(self):
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ssl_context.load_verify_locations(SSL_CA_CERT_FILE)
+
+        con = await self.connect(
+            host='localhost',
+            user='ssl_user',
+            ssl=ssl_context,
+            tcp_user_timeout=12345)
+
+        try:
+            assert_tcp_user_timeout(self, con, 12345)
         finally:
             await con.close()
 
