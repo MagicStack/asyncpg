@@ -643,6 +643,28 @@ class TestCodecs(tb.ConnectedTestCase):
         res = await self.con.fetchval("SELECT '-5 years -1 month'::interval")
         self.assertEqual(res, datetime.timedelta(days=-1855))
 
+        # Intervals beyond the range of timedelta must raise instead
+        # of silently wrapping around in 32-bit arithmetic.
+        for value in ['178000000 years', '-178000000 years',
+                      '2147483647 months', '-2147483648 months']:
+            with self.subTest(value=value):
+                with self.assertRaises(OverflowError):
+                    await self.con.fetchval(
+                        "SELECT '{}'::interval".format(value))
+
+        # A time field of INT64_MAX or INT64_MIN microseconds is an
+        # ordinary interval value and must not be decoded as zero.
+        res = await self.con.fetchval(
+            "SELECT '2562047788:00:54.775807'::interval")
+        self.assertEqual(
+            res, datetime.timedelta(microseconds=2 ** 63 - 1))
+
+        res = await self.con.fetchval(
+            "SELECT '-2562047788:00:54.775807'::interval"
+            " - '0.000001 sec'::interval")
+        self.assertEqual(
+            res, datetime.timedelta(microseconds=-2 ** 63))
+
     async def test_numeric(self):
         # Test that we handle dscale correctly.
         cases = [
@@ -709,6 +731,23 @@ class TestCodecs(tb.ConnectedTestCase):
         with self.assertRaisesRegex(asyncpg.DataError, 'invalid'):
             await self.con.fetchval(
                 "SELECT $1::numeric", 'invalid')
+
+        # The largest weight that fits into the signed 16-bit
+        # weight field of the binary numeric format.
+        res = await self.con.fetchval(
+            "SELECT $1::numeric::text", decimal.Decimal('9E+131071'))
+        self.assertEqual(res, '9' + '0' * 131071)
+
+        # One more digit must be rejected instead of being sent
+        # with a negative (wrapped-around) weight.
+        for value in ['1E+131072', '-1E+131072', '1E+262143']:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    asyncpg.DataError, 'exponent is too large'
+                ):
+                    await self.con.fetchval(
+                        "SELECT $1::numeric::text",
+                        decimal.Decimal(value))
 
     async def test_unhandled_type_fallback(self):
         await self.con.execute('''
