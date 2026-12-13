@@ -1572,7 +1572,8 @@ class Connection(metaclass=ConnectionMeta):
         transaction (if any) is rolled back, open cursors are closed,
         all `LISTEN <https://www.postgresql.org/docs/current/sql-listen.html>`_
         registrations are removed, all session configuration
-        variables are reset to their default values, and all advisory locks
+        variables are reset to their default values, the role set with
+        ``SET ROLE`` is reset to the session user, and all advisory locks
         are released.
 
         Note that the above describes the default query returned by
@@ -1783,6 +1784,8 @@ class Connection(metaclass=ConnectionMeta):
             _reset_query.append('UNLISTEN *;')
         if caps.sql_reset:
             _reset_query.append('RESET ALL;')
+        if caps.sql_reset_role:
+            _reset_query.append('RESET ROLE;')
 
         _reset_query = '\n'.join(_reset_query)
         self._reset_query = _reset_query
@@ -2724,7 +2727,8 @@ LoggedQuery.__doc__ = 'Log record of an executed query.'
 ServerCapabilities = collections.namedtuple(
     'ServerCapabilities',
     ['advisory_locks', 'notifications', 'plpgsql', 'sql_reset',
-     'sql_close_all', 'sql_copy_from_where', 'jit'])
+     'sql_close_all', 'sql_copy_from_where', 'jit', 'sql_reset_role'],
+    defaults=[False])
 ServerCapabilities.__doc__ = 'PostgreSQL server capabilities.'
 
 
@@ -2738,6 +2742,7 @@ def _detect_server_capabilities(server_version, connection_settings):
         sql_close_all = False
         jit = False
         sql_copy_from_where = False
+        sql_reset_role = False
     elif hasattr(connection_settings, 'crdb_version'):
         # CockroachDB detected.
         advisory_locks = False
@@ -2747,6 +2752,7 @@ def _detect_server_capabilities(server_version, connection_settings):
         sql_close_all = False
         jit = False
         sql_copy_from_where = False
+        sql_reset_role = False
     elif hasattr(connection_settings, 'crate_version'):
         # CrateDB detected.
         advisory_locks = False
@@ -2756,6 +2762,7 @@ def _detect_server_capabilities(server_version, connection_settings):
         sql_close_all = False
         jit = False
         sql_copy_from_where = False
+        sql_reset_role = False
     else:
         # Standard PostgreSQL server assumed.
         advisory_locks = True
@@ -2765,6 +2772,7 @@ def _detect_server_capabilities(server_version, connection_settings):
         sql_close_all = True
         jit = server_version >= (11, 0)
         sql_copy_from_where = server_version.major >= 12
+        sql_reset_role = True
 
     return ServerCapabilities(
         advisory_locks=advisory_locks,
@@ -2774,6 +2782,7 @@ def _detect_server_capabilities(server_version, connection_settings):
         sql_close_all=sql_close_all,
         sql_copy_from_where=sql_copy_from_where,
         jit=jit,
+        sql_reset_role=sql_reset_role,
     )
 
 

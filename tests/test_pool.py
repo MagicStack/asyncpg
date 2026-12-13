@@ -605,6 +605,27 @@ class TestPool(tb.ConnectedTestCase):
                 id3 = await get_xact_id(con)
                 self.assertNotEqual(id2, id3)
 
+    async def test_pool_release_resets_role(self):
+        await self.con.execute('CREATE ROLE pool_reset_role NOLOGIN')
+        try:
+            async with self.create_pool(database='postgres',
+                                        min_size=1,
+                                        max_size=1) as pool:
+                async with pool.acquire() as con:
+                    real_con = con._con
+                    await con.execute('SET ROLE pool_reset_role')
+                    self.assertEqual(
+                        await con.fetchval('SELECT current_user'),
+                        'pool_reset_role')
+
+                async with pool.acquire() as con:
+                    self.assertIs(con._con, real_con)
+                    current, session = await con.fetchrow(
+                        'SELECT current_user, session_user')
+                    self.assertEqual(current, session)
+        finally:
+            await self.con.execute('DROP ROLE pool_reset_role')
+
     async def test_pool_connection_methods(self):
         async def test_fetch(pool):
             i = random.randint(0, 20)
