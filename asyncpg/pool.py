@@ -1330,6 +1330,7 @@ def create_pool(dsn=None, *,
             CLOSE ALL;
             UNLISTEN *;
             RESET ALL;
+            RESET ROLE;
 
         The exact reset query is determined by detected server capabilities,
         and a custom *reset* implementation can obtain the default query
