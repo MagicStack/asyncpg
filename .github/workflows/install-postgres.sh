@@ -38,6 +38,11 @@ if [[ $OSTYPE == linux* ]]; then
             "postgresql-server" \
             "postgresql-devel" \
             "postgresql-contrib"
+    elif [ "${ID}" = "rocky" ]; then
+        dnf install -y \
+            "postgresql-server" \
+            "libpq-devel" \
+            "postgresql-contrib"
     elif [ "${ID}" = "centos" ]; then
         el="EL-${VERSION_ID%.*}-$(arch)"
         baseurl="https://download.postgresql.org/pub/repos/yum/reporpms"

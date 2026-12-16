@@ -26,7 +26,7 @@ if [[ $OSTYPE == linux* ]]; then
         $SUDO apt-get update
         $SUDO apt-get install -y --no-install-recommends \
             libkrb5-dev krb5-user krb5-kdc krb5-admin-server
-    elif [ "${ID}" = "almalinux" ]; then
+    elif [ "${ID}" = "almalinux" -o "${ID}" = "rocky" ]; then
         $SUDO dnf install -y krb5-server krb5-workstation krb5-libs krb5-devel
     elif [ "${ID}" = "centos" ]; then
         $SUDO yum install -y krb5-server krb5-workstation krb5-libs krb5-devel
