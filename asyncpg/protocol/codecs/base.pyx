@@ -554,9 +554,7 @@ cdef class DataCodecConfig:
 
                 elem_delim = <Py_UCS4>ti['elemdelim'][0]
 
-                self._derived_type_codecs[oid, elem_codec.format] = \
-                    Codec.new_array_codec(
-                        oid, name, schema, elem_codec, elem_delim)
+                self._add_array_codec(oid, name, schema, elem_codec, elem_delim)
 
             elif ti['kind'] == b'c':
                 # Composite type
@@ -807,7 +805,61 @@ cdef class DataCodecConfig:
                 try:
                     return self._derived_type_codecs[oid, format]
                 except KeyError:
-                    return None
+                    return self._derive_builtin_array_codec(oid, format)
+
+    cdef Codec _derive_builtin_array_codec(
+        self,
+        uint32_t oid,
+        ServerDataFormat format
+    ):
+        # Arrays of builtin types have fixed OIDs, so their codecs can be
+        # built without the introspection query.  They are derived per
+        # connection, like introspected arrays, so that they follow any
+        # custom codec set on the element type.
+        cdef:
+            Codec elem_codec
+            Codec codec
+            ServerDataFormat other_format
+
+        if oid > MAXBUILTINOID:
+            return None
+        elem_info = BUILTIN_ARRAY_ELEMENT_TYPES.get(oid)
+        if elem_info is None:
+            return None
+
+        # get_codec() asks for binary before text, so an array of a
+        # text-format element, once derived, must not be rebuilt on every
+        # binary probe.
+        if format == PG_FORMAT_BINARY:
+            other_format = PG_FORMAT_TEXT
+        else:
+            other_format = PG_FORMAT_BINARY
+        if (oid, other_format) in self._derived_type_codecs:
+            return None
+
+        elem_oid, elem_delim = elem_info
+        elem_codec = self.get_codec(elem_oid, PG_FORMAT_ANY)
+        if elem_codec is None:
+            # Let introspection report the unsupported element type.
+            return None
+
+        codec = self._add_array_codec(
+            oid, BUILTIN_TYPE_OID_MAP[elem_oid] + '[]', 'pg_catalog',
+            elem_codec, elem_delim)
+        return codec if codec.format == format else None
+
+    cdef Codec _add_array_codec(
+        self,
+        uint32_t oid,
+        str name,
+        str schema,
+        Codec elem_codec,
+        Py_UCS4 elem_delim
+    ):
+        cdef Codec codec = Codec.new_array_codec(
+            oid, name, schema, elem_codec, elem_delim)
+        self._derived_type_codecs[oid, elem_codec.format] = codec
+        return codec
 
     cdef inline Codec get_custom_codec(
         self,

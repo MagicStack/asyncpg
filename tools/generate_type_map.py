@@ -84,6 +84,7 @@ async def runner(args):
     ''', _BUILTIN_ARRAYS, _MAXBUILTINOID)
 
     defs = []
+    defnames = {}
     typemap = {}
     array_types = []
 
@@ -94,6 +95,7 @@ async def runner(args):
     for typeoid, typename in sorted(pg_types.items()):
 
         defname = '{}OID'.format(typename.upper())
+        defnames[typeoid] = defname
         defs.append('DEF {name} = {oid}'.format(name=defname, oid=typeoid))
 
         if typename in _BUILTIN_ARRAYS:
@@ -117,6 +119,36 @@ async def runner(args):
     for k, v in _TYPE_ALIASES.items():
         buf += ('\n\nBUILTIN_TYPE_NAME_MAP[{!r}] = \\\n    '
                 'BUILTIN_TYPE_NAME_MAP[{!r}]'.format(k, v))
+
+    # Joining on typarray rather than reading typelem leaves out the
+    # fixed-length types that have a typelem but are not arrays
+    # (name, point, int2vector, oidvector, ...).
+    pg_arrays = await conn.fetch('''
+        SELECT
+            a.oid AS arrayoid,
+            e.oid AS elemoid,
+            e.typdelim AS elemdelim
+        FROM
+            pg_catalog.pg_type AS e
+            INNER JOIN pg_catalog.pg_type AS a ON a.oid = e.typarray
+        WHERE
+            e.oid = any($1::oid[])
+        ORDER BY
+            a.oid
+    ''', list(pg_types))
+
+    f_arrays = (
+        '{}: ({}, {!r})'.format(
+            r['arrayoid'],
+            defnames[r['elemoid']],
+            r['elemdelim'].decode())
+        for r in pg_arrays
+    )
+    buf += (
+        '\n\n# Arrays of builtin types, which need no introspection:\n'
+        '# array OID -> (element OID, element delimiter).\n'
+        'BUILTIN_ARRAY_ELEMENT_TYPES = {{\n    {}\n}}'.format(
+            ',\n    '.join(f_arrays)))
 
     print(buf)
 
