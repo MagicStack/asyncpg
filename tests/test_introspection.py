@@ -6,7 +6,11 @@
 
 
 import asyncio
+import contextlib
+import datetime
+import decimal
 import json
+import uuid
 
 from asyncpg import _testbase as tb
 from asyncpg import connection as apg_con
@@ -15,14 +19,24 @@ from asyncpg import connection as apg_con
 MAX_RUNTIME = 0.25
 
 
-class SlowIntrospectionConnection(apg_con.Connection):
-    """Connection class to test introspection races."""
-    introspect_count = 0
+class CountingIntrospectionConnection(apg_con.Connection):
+    """Connection class recording which types it introspects."""
 
-    async def _introspect_types(self, *args, **kwargs):
-        self.introspect_count += 1
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.introspected = []
+
+    async def _introspect_types(self, typeoids, timeout):
+        self.introspected.append(sorted(typeoids))
+        return await super()._introspect_types(typeoids, timeout)
+
+
+class SlowIntrospectionConnection(CountingIntrospectionConnection):
+    """Connection class to test introspection races."""
+
+    async def _introspect_types(self, typeoids, timeout):
         await asyncio.sleep(0.4)
-        return await super()._introspect_types(*args, **kwargs)
+        return await super()._introspect_types(typeoids, timeout)
 
 
 class TestIntrospection(tb.ConnectedTestCase):
@@ -63,6 +77,15 @@ class TestIntrospection(tb.ConnectedTestCase):
             format="text",
         )
 
+    async def _fetch_introspected_type(self, extra_columns=''):
+        # A domain has a server-assigned OID, so it is always introspected.
+        await self.con.execute('CREATE DOMAIN intro_stmt_t AS int')
+        try:
+            await self.con.fetchval(
+                'SELECT $1::intro_stmt_t' + extra_columns, 1)
+        finally:
+            await self.con.execute('DROP DOMAIN intro_stmt_t')
+
     @tb.with_connection_options(database='asyncpg_intro_test')
     async def test_introspection_on_large_db(self):
         await self.con.execute(
@@ -75,15 +98,17 @@ class TestIntrospection(tb.ConnectedTestCase):
                 'CREATE TABLE child_{:04} () inherits (base)'.format(n)
             )
 
+        await self.con.execute('CREATE DOMAIN intro_large_t AS int')
+
         with self.assertRunUnder(MAX_RUNTIME):
-            await self.con.fetchval('SELECT $1::int[]', [1, 2])
+            await self.con.fetchval('SELECT $1::intro_large_t[]', [1, 2])
 
     @tb.with_connection_options(statement_cache_size=0)
     async def test_introspection_no_stmt_cache_01(self):
         old_uid = apg_con._uid
 
         self.assertEqual(self.con._stmt_cache.get_max_size(), 0)
-        await self.con.fetchval('SELECT $1::int[]', [1, 2])
+        await self._fetch_introspected_type()
 
         await self.con.execute('''
             CREATE EXTENSION IF NOT EXISTS hstore
@@ -105,7 +130,7 @@ class TestIntrospection(tb.ConnectedTestCase):
         # the user query and for the introspection query.
         old_uid = apg_con._uid
 
-        await self.con.fetchval('SELECT $1::int[]', [1, 2])
+        await self._fetch_introspected_type()
 
         await self.con.execute('''
             CREATE EXTENSION IF NOT EXISTS hstore
@@ -127,10 +152,135 @@ class TestIntrospection(tb.ConnectedTestCase):
         # the user query but not for the introspection query.
         old_uid = apg_con._uid
 
-        await self.con.fetchval(
-            "SELECT $1::int[], '{foo}'".format(foo='a' * 10000), [1, 2])
+        await self._fetch_introspected_type(", '{}'".format('a' * 10000))
 
         self.assertGreater(apg_con._uid, old_uid)
+
+    @contextlib.asynccontextmanager
+    async def _counting_connection(self):
+        conn = await self.connect(
+            connection_class=CountingIntrospectionConnection)
+        try:
+            yield conn
+        finally:
+            await conn.close()
+
+    async def test_builtin_arrays_are_not_introspected(self):
+        cases = [
+            ('bool[]', [True, None, False]),
+            ('int2[]', [1, 2]),
+            ('int4[]', [[1, 2], [3, 4]]),
+            ('int8[]', [1, 3]),
+            ('float8[]', [1.5]),
+            ('numeric[]', [decimal.Decimal('1.10')]),
+            ('varchar[]', ['APT29', None]),
+            ('bpchar[]', ['a']),
+            ('uuid[]', [uuid.UUID(int=1)]),
+            ('date[]', [datetime.date(2026, 12, 17)]),
+            ('timestamptz[]',
+             [datetime.datetime(2026, 12, 17, tzinfo=datetime.timezone.utc)]),
+            ('jsonb[]', ['{"a": 1}']),
+            ('int8[]', []),
+        ]
+
+        async with self._counting_connection() as conn:
+            for typename, value in cases:
+                with self.subTest(type=typename, value=value):
+                    self.assertEqual(
+                        await conn.fetchval(f'SELECT $1::{typename}', value),
+                        value)
+
+            self.assertEqual(
+                await conn.fetchval("SELECT ARRAY['x']::varchar[]"), ['x'])
+
+            stmt = await conn.prepare('SELECT $1::int8[]')
+            self.assertEqual(
+                [(t.name, t.kind, t.schema) for t in stmt.get_parameters()],
+                [('int8[]', 'array', 'pg_catalog')])
+            self.assertEqual(
+                [(a.type.name, a.type.kind, a.type.schema)
+                 for a in stmt.get_attributes()],
+                [('int8[]', 'array', 'pg_catalog')])
+
+            self.assertEqual(conn.introspected, [])
+
+    async def test_builtin_array_in_anonymous_record(self):
+        # Anonymous record elements are resolved at decode time, not when
+        # the statement is prepared, so introspection never sees them.  The
+        # connection must be fresh: nothing may have loaded int8[] yet.
+        async with self._counting_connection() as conn:
+            self.assertEqual(
+                await conn.fetchval(
+                    "SELECT ROW(ARRAY[1, 2]::int8[], 'x'::text)"),
+                ([1, 2], 'x'))
+
+    async def test_builtin_array_follows_custom_element_codec(self):
+        jsonb_codecs = {
+            'text': dict(encoder=json.dumps, decoder=json.loads),
+            # The form SQLAlchemy's asyncpg dialect installs.
+            'binary': dict(
+                encoder=lambda v: b'\x01' + json.dumps(v).encode(),
+                decoder=lambda v: json.loads(v[1:].decode())),
+        }
+        query = 'SELECT $1::jsonb[]'
+        for format, codec in jsonb_codecs.items():
+            with self.subTest(format=format):
+                async with self._counting_connection() as conn:
+                    await conn.set_type_codec(
+                        'jsonb', schema='pg_catalog', format=format, **codec)
+                    self.assertEqual(
+                        await conn.fetchval(query, [{'a': 1}]), [{'a': 1}])
+
+                    # Drops the derived codecs, which must be rebuilt from
+                    # the custom element codec without a catalog query.
+                    await conn.reload_schema_state()
+                    self.assertEqual(
+                        await conn.fetchval(query, [{'b': 2}]), [{'b': 2}])
+
+                    await conn.reset_type_codec('jsonb', schema='pg_catalog')
+                    self.assertEqual(
+                        await conn.fetchval(query, ['{"c": 3}']), ['{"c": 3}'])
+
+                    self.assertEqual(conn.introspected, [])
+
+    async def test_builtin_array_text_format_uses_element_delimiter(self):
+        # box is the one builtin type whose array delimiter is ';' and not
+        # ',', and a box value contains commas of its own.
+        async with self._counting_connection() as conn:
+            await conn.set_type_codec(
+                'box', schema='pg_catalog', format='text',
+                encoder=str, decoder=str)
+
+            boxes = ['(1,1),(0,0)', '(2,2),(1,1)']
+            self.assertEqual(
+                await conn.fetchval(
+                    "SELECT ARRAY[box '(1,1),(0,0)', box '(2,2),(1,1)']"),
+                boxes)
+            self.assertEqual(
+                await conn.fetchval('SELECT $1::box[]', boxes), boxes)
+
+            # A text-format array codec is derived once, not on each lookup.
+            settings = conn._protocol.get_settings()
+            box_array_oid = 1020
+            self.assertIs(
+                settings.get_data_codec(box_array_oid),
+                settings.get_data_codec(box_array_oid))
+
+            self.assertEqual(conn.introspected, [])
+
+    async def test_arrays_of_user_types_are_still_introspected(self):
+        await self.con.execute('CREATE DOMAIN intro_arr_t AS int')
+        try:
+            async with self._counting_connection() as conn:
+                typeoid = await conn.fetchval(
+                    "SELECT 'intro_arr_t[]'::regtype::oid")
+                self.assertEqual(
+                    await conn.fetchval('SELECT $1::intro_arr_t[]', [1, 2]),
+                    [1, 2])
+                self.assertEqual(len(conn.introspected), 1)
+                self.assertIn(typeoid, conn.introspected[0])
+        finally:
+            await self.con.execute('DROP DOMAIN intro_arr_t')
 
     async def test_introspection_sticks_for_ps(self):
         # Test that the introspected codec pipeline for a prepared
@@ -188,7 +338,7 @@ class TestIntrospection(tb.ConnectedTestCase):
             )
 
             # Initial query + two tries for the second query.
-            self.assertEqual(slow_intro_conn.introspect_count, 3)
+            self.assertEqual(len(slow_intro_conn.introspected), 3)
 
         finally:
             await self.con.execute('''

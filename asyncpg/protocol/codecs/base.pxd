@@ -197,3 +197,7 @@ cdef class DataCodecConfig:
                                 bint ignore_custom_codec=*)
     cdef inline Codec get_custom_codec(self, uint32_t oid,
                                        ServerDataFormat format)
+    cdef Codec _derive_builtin_array_codec(self, uint32_t oid,
+                                           ServerDataFormat format)
+    cdef Codec _add_array_codec(self, uint32_t oid, str name, str schema,
+                                Codec elem_codec, Py_UCS4 elem_delim)
