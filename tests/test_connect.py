@@ -1036,6 +1036,35 @@ class TestConnectParams(tb.TestCase):
         },
 
         {
+            'name': 'dsn_empty_path_dbname_param',
+            'dsn': 'postgresql://user@host/?dbname=db',
+            'result': (
+                [('host', 5432)],
+                {
+                    'user': 'user',
+                    'database': 'db',
+                    'target_session_attrs': 'any',
+                }
+            )
+        },
+
+        {
+            'name': 'dsn_empty_path_env_database',
+            'env': {
+                'PGDATABASE': 'envdb',
+            },
+            'dsn': 'postgresql://user@host/',
+            'result': (
+                [('host', 5432)],
+                {
+                    'user': 'user',
+                    'database': 'envdb',
+                    'target_session_attrs': 'any',
+                }
+            )
+        },
+
+        {
             'name': 'dsn_only_illegal_protocol',
             'dsn': 'pq:///dbname?host=/unix_sock/test&user=spam',
             'error': (ValueError, 'invalid DSN')
