@@ -111,6 +111,7 @@ cdef class CoreProtocol:
     cpdef is_in_transaction(self)
     cdef _process__auth(self, char mtype)
     cdef _process__prepare(self, char mtype)
+    cdef _process__reparse_describe(self, char mtype)
     cdef _process__bind_execute(self, char mtype)
     cdef _process__bind_execute_many(self, char mtype)
     cdef _process__close_stmt_portal(self, char mtype)
@@ -155,10 +156,14 @@ cdef class CoreProtocol:
 
     cdef _ensure_connected(self)
 
-    cdef WriteBuffer _build_parse_message(self, str stmt_name, str query)
+    cdef WriteBuffer _build_parse_message(self, str stmt_name, str query,
+                                          list param_types=*)
     cdef WriteBuffer _build_bind_message(self, str portal_name,
                                          str stmt_name,
                                          WriteBuffer bind_data)
+    cdef WriteBuffer _build_describe_message(self, str stmt_name)
+    cdef WriteBuffer _build_reparse_message(self, str stmt_name, str query,
+                                            list param_types)
     cdef WriteBuffer _build_empty_bind_data(self)
     cdef WriteBuffer _build_execute_message(self, str portal_name,
                                             int32_t limit)
@@ -166,14 +171,15 @@ cdef class CoreProtocol:
 
     cdef _connect(self)
     cdef _prepare_and_describe(self, str stmt_name, str query)
-    cdef _send_parse_message(self, str stmt_name, str query)
     cdef _send_bind_message(self, str portal_name, str stmt_name,
                             WriteBuffer bind_data, int32_t limit)
     cdef _bind_execute(self, str portal_name, str stmt_name,
                        WriteBuffer bind_data, int32_t limit)
     cdef bint _bind_execute_many(self, str portal_name, str stmt_name,
-                                 object bind_data, bint return_rows)
-    cdef bint _bind_execute_many_more(self, bint first=*)
+                                 object bind_data, bint return_rows,
+                                 WriteBuffer prologue)
+    cdef bint _bind_execute_many_more(self, bint first=*,
+                                      WriteBuffer prologue=*)
     cdef _bind_execute_many_fail(self, object error, bint first=*)
     cdef _bind(self, str portal_name, str stmt_name,
                WriteBuffer bind_data)
@@ -185,6 +191,7 @@ cdef class CoreProtocol:
     cdef _terminate(self)
 
     cdef _decode_row(self, const char* buf, ssize_t buf_len)
+    cdef _check_row_desc(self, object desc)
 
     cdef _on_result(self)
     cdef _on_notification(self, pid, channel, payload)

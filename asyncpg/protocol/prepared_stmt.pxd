@@ -16,6 +16,7 @@ cdef class PreparedStatementState:
         readonly bint ignore_custom_codec
 
 
+        object       row_desc_data
         list         row_desc
         list         parameters_desc
 
@@ -35,5 +36,6 @@ cdef class PreparedStatementState:
     cdef _ensure_rows_decoder(self)
     cdef _ensure_args_encoder(self)
     cdef _set_row_desc(self, object desc)
+    cdef _check_row_desc(self, object desc)
     cdef _set_args_desc(self, object desc)
     cdef _decode_row(self, const char* cbuf, ssize_t buf_len)

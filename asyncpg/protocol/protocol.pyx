@@ -178,7 +178,9 @@ cdef class BaseProtocol(CoreProtocol):
         waiter = self._new_waiter(timeout)
         try:
             if not state.prepared:
-                self._send_parse_message(state.name, state.query)
+                self._ensure_connected()
+                self._write(self._build_reparse_message(
+                    state.name, state.query, state.parameters_desc))
 
             self._bind_execute(
                 portal_name,
@@ -219,13 +221,17 @@ cdef class BaseProtocol(CoreProtocol):
         waiter = self._new_waiter(timeout)
         try:
             if not state.prepared:
-                self._send_parse_message(state.name, state.query)
+                prologue = self._build_reparse_message(
+                    state.name, state.query, state.parameters_desc)
+            else:
+                prologue = None
 
             more = self._bind_execute_many(
                 portal_name,
                 state.name,
                 arg_bufs,
-                return_rows)  # network op
+                return_rows,
+                prologue)  # network op
 
             self.last_query = state.query
             self.statement = state
@@ -265,7 +271,9 @@ cdef class BaseProtocol(CoreProtocol):
         waiter = self._new_waiter(timeout)
         try:
             if not state.prepared:
-                self._send_parse_message(state.name, state.query)
+                self._ensure_connected()
+                self._write(self._build_reparse_message(
+                    state.name, state.query, state.parameters_desc))
 
             self._bind(
                 portal_name,
@@ -850,6 +858,9 @@ cdef class BaseProtocol(CoreProtocol):
                     '_decode_row: statement is None')
 
         return self.statement._decode_row(buf, buf_len)
+
+    cdef _check_row_desc(self, object desc):
+        self.statement._check_row_desc(desc)
 
     cdef _dispatch_result(self):
         waiter = self.waiter
