@@ -346,7 +346,8 @@ def _parse_connect_dsn_and_args(*, dsn, host, port, user,
             dsn_database = parsed.path
             if dsn_database.startswith('/'):
                 dsn_database = dsn_database[1:]
-            database = urllib.parse.unquote(dsn_database)
+            if dsn_database:
+                database = urllib.parse.unquote(dsn_database)
 
         if user is None and dsn_user:
             user = urllib.parse.unquote(dsn_user)
