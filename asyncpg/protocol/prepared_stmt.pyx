@@ -22,6 +22,7 @@ cdef class PreparedStatementState:
         self.name = name
         self.query = query
         self.settings = protocol.settings
+        self.row_desc_data = None
         self.row_desc = self.parameters_desc = None
         self.args_codecs = self.rows_codecs = None
         self.args_num = self.cols_num = 0
@@ -281,8 +282,24 @@ cdef class PreparedStatementState:
         self.args_codecs = tuple(codecs)
 
     cdef _set_row_desc(self, object desc):
+        self.row_desc_data = desc
         self.row_desc = _decode_row_desc(desc)
         self.cols_num = <int16_t>(len(self.row_desc))
+
+    cdef _check_row_desc(self, object desc):
+        # An unprepared statement is re-parsed on every execution, so, unlike
+        # with a named statement, the server doesn't complain if its result
+        # type has changed since we have set up the decoders.
+        if desc == self.row_desc_data:
+            return
+
+        # Differences other than in names and types don't affect decoding.
+        old = [(d[0], d[3]) for d in self.row_desc or ()]
+        new = [(d[0], d[3]) for d in _decode_row_desc(desc)]
+        if old != new:
+            raise exceptions.InvalidCachedStatementError(
+                'cached statement plan is invalid due to a database '
+                'schema or configuration change')
 
     cdef _set_args_desc(self, object desc):
         self.parameters_desc = _decode_parameters_desc(desc)

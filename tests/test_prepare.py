@@ -430,6 +430,126 @@ class TestPrepare(tb.ConnectedTestCase):
         finally:
             await self.con.execute('DROP TABLE tab1')
 
+    async def _check_result_type_change(self, new_type, run):
+        await self.con.execute('CREATE TABLE tab1(a int, b int)')
+        try:
+            await self.con.execute('INSERT INTO tab1 VALUES (1, 5)')
+            stmt = await self.con.prepare('SELECT b FROM tab1')
+            self.assertEqual(stmt.get_name(), '')
+            self.assertEqual(await stmt.fetchval(), 5)
+
+            await self.con.execute(
+                f'ALTER TABLE tab1 ALTER COLUMN b SET DATA TYPE {new_type}')
+
+            with self.assertRaisesRegex(asyncpg.InvalidCachedStatementError,
+                                        'cached statement plan is invalid'):
+                await run(stmt)
+
+            # The connection must remain usable.
+            stmt = await self.con.prepare('SELECT b::text FROM tab1')
+            self.assertEqual(await stmt.fetchval(), '5')
+        finally:
+            await self.con.execute('DROP TABLE tab1')
+
+    @tb.with_connection_options(statement_cache_size=0)
+    async def test_prepare_unnamed_result_type_change(self):
+        async def fetch(stmt):
+            await stmt.fetch()
+
+        async def fetchmany(stmt):
+            await stmt.fetchmany([()])
+
+        async def cursor(stmt):
+            async with self.con.transaction():
+                cur = await stmt.cursor()
+                await cur.fetchrow()
+
+        async def cursor_iter(stmt):
+            async with self.con.transaction():
+                async for _ in stmt.cursor():
+                    pass
+
+        # "real" has the same width as "int", so without a check the value
+        # would be silently misread rather than fail to decode.
+        for new_type in ('bigint', 'real', 'text'):
+            for run in (fetch, fetchmany, cursor, cursor_iter):
+                with self.subTest(new_type=new_type, run=run.__name__):
+                    await self._check_result_type_change(new_type, run)
+
+    @tb.with_connection_options(statement_cache_size=0)
+    async def test_prepare_unnamed_param_type_change(self):
+        for new_type in ('bigint', 'real'):
+            with self.subTest(new_type=new_type):
+                await self.con.execute('CREATE TABLE tab1(b int)')
+                try:
+                    stmt = await self.con.prepare(
+                        'INSERT INTO tab1 VALUES ($1)')
+                    await self.con.execute(
+                        f'ALTER TABLE tab1 '
+                        f'ALTER COLUMN b SET DATA TYPE {new_type}')
+                    await stmt.fetch(5)
+                    await stmt.executemany([(6,), (7,)])
+                    self.assertEqual(
+                        [r[0] for r in await self.con.fetch(
+                            'SELECT b FROM tab1 ORDER BY b')],
+                        [5, 6, 7])
+                finally:
+                    await self.con.execute('DROP TABLE tab1')
+
+    @tb.with_connection_options(statement_cache_size=0)
+    async def test_prepare_unnamed_compatible_change(self):
+        await self.con.execute('CREATE TABLE tab1(b varchar(5))')
+        try:
+            await self.con.execute("INSERT INTO tab1 VALUES ('x')")
+            stmt = await self.con.prepare('SELECT b FROM tab1')
+            await self.con.execute(
+                'ALTER TABLE tab1 ALTER COLUMN b SET DATA TYPE varchar(10)')
+            await self.con.execute('ALTER TABLE tab1 ADD COLUMN c int')
+            self.assertEqual(await stmt.fetchval(), 'x')
+            self.assertEqual(await stmt.fetchval(), 'x')
+        finally:
+            await self.con.execute('DROP TABLE tab1')
+
+    @tb.with_connection_options(statement_cache_size=0)
+    async def test_prepare_unnamed_many_nothing_sent(self):
+        stmt = await self.con.prepare('SELECT $1::int AS a')
+        for _ in range(2):
+            with self.assertRaises(asyncpg.DataError):
+                await stmt.fetchmany([('bad',)])
+            self.assertFalse(await stmt.fetchmany([]))
+            row = await self.con.fetchrow("SELECT 'x' AS b, 'y' AS c")
+            self.assertEqual(dict(row), {'b': 'x', 'c': 'y'})
+            self.assertEqual(await stmt.fetchmany([(1,), (2,)]), [(1,), (2,)])
+
+    async def test_unnamed_result_type_change_is_not_retried(self):
+        # The mismatch is detected after the server has executed the
+        # statement, so Connection.fetch() must not run it again.
+        ddl_con = self.con
+
+        class AlterAfterPrepare(asyncpg.Connection):
+            async def _get_statement(self, *args, **kwargs):
+                stmt = await super()._get_statement(*args, **kwargs)
+                # End the implicit transaction started by Parse, like type
+                # introspection does, to release the lock on the table.
+                await self.execute('SELECT 1')
+                await ddl_con.execute(
+                    'ALTER TABLE tab1 ALTER COLUMN b SET DATA TYPE bigint')
+                return stmt
+
+        await self.con.execute('CREATE TABLE tab1(b int)')
+        try:
+            con = await self.connect(
+                statement_cache_size=0, connection_class=AlterAfterPrepare)
+            try:
+                with self.assertRaises(asyncpg.InvalidCachedStatementError):
+                    await con.fetch('INSERT INTO tab1 VALUES (1) RETURNING b')
+            finally:
+                await con.close()
+            self.assertEqual(
+                await self.con.fetchval('SELECT count(*) FROM tab1'), 1)
+        finally:
+            await self.con.execute('DROP TABLE tab1')
+
     @tb.with_connection_options(statement_cache_size=0)
     async def test_prepare_23_no_stmt_cache_seq(self):
         self.assertEqual(self.con._stmt_cache.get_max_size(), 0)

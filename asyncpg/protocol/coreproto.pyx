@@ -234,6 +234,16 @@ cdef class CoreProtocol:
             self.buffer.discard_message()
             self._push_result()
 
+    cdef _process__reparse_describe(self, char mtype):
+        if mtype == b'T':
+            # Row description
+            desc = self.buffer.consume_message()
+            if not self._discard_data:
+                self._check_row_desc(desc)
+        else:
+            # Parameters description (the types are pinned by Parse), or NoData
+            self.buffer.discard_message()
+
     cdef _process__bind_execute(self, char mtype):
         if mtype == b'D':
             # DataRow
@@ -255,6 +265,9 @@ cdef class CoreProtocol:
         elif mtype == b'1':
             # ParseComplete, in case `_bind_execute()` is reparsing
             self.buffer.discard_message()
+
+        elif mtype in {b't', b'T', b'n'}:
+            self._process__reparse_describe(mtype)
 
         elif mtype == b'2':
             # BindComplete
@@ -292,6 +305,9 @@ cdef class CoreProtocol:
             # ParseComplete, in case `_bind_execute_many()` is reparsing
             self.buffer.discard_message()
 
+        elif mtype in {b't', b'T', b'n'}:
+            self._process__reparse_describe(mtype)
+
         elif mtype == b'2':
             # BindComplete
             self.buffer.discard_message()
@@ -317,6 +333,9 @@ cdef class CoreProtocol:
         elif mtype == b'1':
             # ParseComplete, in case `_bind()` is reparsing
             self.buffer.discard_message()
+
+        elif mtype in {b't', b'T', b'n'}:
+            self._process__reparse_describe(mtype)
 
         elif mtype == b'2':
             # BindComplete
@@ -881,16 +900,41 @@ cdef class CoreProtocol:
         if self.con_status != CONNECTION_OK:
             raise apg_exc.InternalClientError('not connected')
 
-    cdef WriteBuffer _build_parse_message(self, str stmt_name, str query):
+    cdef WriteBuffer _build_parse_message(self, str stmt_name, str query,
+                                          list param_types=None):
         cdef WriteBuffer buf
 
         buf = WriteBuffer.new_message(b'P')
         buf.write_str(stmt_name, self.encoding)
         buf.write_str(query, self.encoding)
-        buf.write_int16(0)
+        if param_types is None:
+            buf.write_int16(0)
+        else:
+            buf.write_int16(<int16_t>len(param_types))
+            for oid in param_types:
+                buf.write_int32(<int32_t><uint32_t>oid)
 
         buf.end_message()
         return buf
+
+    cdef WriteBuffer _build_describe_message(self, str stmt_name):
+        cdef WriteBuffer buf
+
+        buf = WriteBuffer.new_message(b'D')
+        buf.write_byte(b'S')
+        buf.write_str(stmt_name, self.encoding)
+        buf.end_message()
+        return buf
+
+    cdef WriteBuffer _build_reparse_message(self, str stmt_name, str query,
+                                            list param_types):
+        # Pin the parameter types to those the arguments get encoded with,
+        # and ask for the row description to be able to detect its change.
+        cdef WriteBuffer packet
+
+        packet = self._build_parse_message(stmt_name, query, param_types)
+        packet.write_buffer(self._build_describe_message(stmt_name))
+        return packet
 
     cdef WriteBuffer _build_bind_message(self, str portal_name,
                                          str stmt_name,
@@ -968,29 +1012,14 @@ cdef class CoreProtocol:
         outbuf.write_buffer(buf)
         self._write(outbuf)
 
-    cdef _send_parse_message(self, str stmt_name, str query):
-        cdef:
-            WriteBuffer msg
-
-        self._ensure_connected()
-        msg = self._build_parse_message(stmt_name, query)
-        self._write(msg)
-
     cdef _prepare_and_describe(self, str stmt_name, str query):
-        cdef:
-            WriteBuffer packet
-            WriteBuffer buf
+        cdef WriteBuffer packet
 
         self._ensure_connected()
         self._set_state(PROTOCOL_PREPARE)
 
         packet = self._build_parse_message(stmt_name, query)
-
-        buf = WriteBuffer.new_message(b'D')
-        buf.write_byte(b'S')
-        buf.write_str(stmt_name, self.encoding)
-        buf.end_message()
-        packet.write_buffer(buf)
+        packet.write_buffer(self._build_describe_message(stmt_name))
 
         packet.write_bytes(FLUSH_MESSAGE)
 
@@ -1026,7 +1055,8 @@ cdef class CoreProtocol:
         self._send_bind_message(portal_name, stmt_name, bind_data, limit)
 
     cdef bint _bind_execute_many(self, str portal_name, str stmt_name,
-                                 object bind_data, bint return_rows):
+                                 object bind_data, bint return_rows,
+                                 WriteBuffer prologue):
         self._ensure_connected()
         self._set_state(PROTOCOL_BIND_EXECUTE_MANY)
 
@@ -1035,9 +1065,10 @@ cdef class CoreProtocol:
         self._execute_iter = bind_data
         self._execute_portal_name = portal_name
         self._execute_stmt_name = stmt_name
-        return self._bind_execute_many_more(True)
+        return self._bind_execute_many_more(True, prologue)
 
-    cdef bint _bind_execute_many_more(self, bint first=False):
+    cdef bint _bind_execute_many_more(self, bint first=False,
+                                      WriteBuffer prologue=None):
         cdef:
             WriteBuffer packet
             WriteBuffer buf
@@ -1052,6 +1083,9 @@ cdef class CoreProtocol:
         # https://github.com/MagicStack/asyncpg/pull/289#issuecomment-391215051
         while len(buffers) < _EXECUTE_MANY_BUF_NUM:
             packet = WriteBuffer.new()
+            if prologue is not None:
+                packet.write_buffer(prologue)
+                prologue = None
 
             # fill one 32KB buffer
             while packet.len() < _EXECUTE_MANY_BUF_SIZE:
@@ -1217,6 +1251,9 @@ cdef class CoreProtocol:
         raise NotImplementedError
 
     cdef _decode_row(self, const char* buf, ssize_t buf_len):
+        pass
+
+    cdef _check_row_desc(self, object desc):
         pass
 
     cdef _set_server_parameter(self, name, val):

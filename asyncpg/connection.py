@@ -2104,7 +2104,13 @@ class Connection(metaclass=ConnectionMeta):
             # for discussion.
             #
             self._drop_global_statement_cache()
-            if self._protocol.is_in_transaction() or not retry:
+            if (
+                self._protocol.is_in_transaction()
+                or not retry
+                # The change was detected by us, not by the server, which
+                # means that the statement has already been executed.
+                or not stmt.prepared
+            ):
                 raise
             else:
                 return await self._do_execute(
