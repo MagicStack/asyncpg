@@ -168,6 +168,7 @@ cdef class BaseProtocol(CoreProtocol):
         limit: int,
         return_extra: bool,
         timeout,
+        local_settings=None,
     ):
         timeout = self._get_timeout_impl(timeout)
         timeout = await self._wait_for_cancellation(timeout)
@@ -177,7 +178,13 @@ cdef class BaseProtocol(CoreProtocol):
 
         waiter = self._new_waiter(timeout)
         try:
-            if not state.prepared:
+            if local_settings:
+                # The settings run first, in the statement's own implicit
+                # transaction.  Their statement takes the unnamed slot, so
+                # an unnamed statement is parsed again after them.
+                self._send_local_settings(local_settings)
+
+            if not state.prepared or (local_settings and not state.name):
                 self._send_parse_message(state.name, state.query)
 
             self._bind_execute(
