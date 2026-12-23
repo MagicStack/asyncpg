@@ -31,6 +31,10 @@ class _Wire:
 
         transport.write = write
 
+    def waits(self):
+        """Each Sync or Flush is a wait for the server: one round trip."""
+        return self.syncs() + self.flushes()
+
     def syncs(self):
         return sum(w.count(_SYNC) for w in self.writes)
 
@@ -92,7 +96,7 @@ class TestLocalSettings(tb.ConnectedTestCase):
     async def test_local_settings_one_round_trip(self):
         settings = {_SETTING: 'a'}
         q = 'SELECT current_setting($1)'
-        # The first use prepares both statements; the cache keeps them.
+        # The first use prepares the query; the cache keeps it.
         await self.con.fetchval(q, _SETTING, local_settings=settings)
         wire = _Wire(self.con)
         try:
@@ -143,6 +147,57 @@ class TestLocalSettings(tb.ConnectedTestCase):
                 self.assertIn(await self._current(con), (None, ''))
         finally:
             await con.close()
+
+    async def test_local_settings_cost_no_round_trip_without_the_cache(self):
+        # A pooler in transaction mode needs the statement cache off, so
+        # every query is prepared again; the settings must add no wait.
+        con = await self.connect(statement_cache_size=0)
+        q = 'SELECT current_setting($1, true)'
+        try:
+            wire = _Wire(con)
+            try:
+                plain = await con.fetchval(q, _SETTING)
+            finally:
+                wire.close()
+            plain_waits = wire.waits()
+            wire = _Wire(con)
+            try:
+                bound = await con.fetchval(
+                    q, _SETTING, local_settings={_SETTING: 'a'})
+            finally:
+                wire.close()
+            self.assertIn(plain, (None, ''))
+            self.assertEqual(bound, 'a')
+            self.assertEqual(wire.waits(), plain_waits)
+        finally:
+            await con.close()
+
+    async def test_local_settings_reparse_an_uncached_statement(self):
+        # A query too long for the cache is prepared unnamed while the
+        # cache is on; the settings' own unnamed statement replaces it on
+        # the server, so it is parsed again and still answers.
+        con = await self.connect(max_cacheable_statement_size=16)
+        q = 'SELECT current_setting($1, true) AS a_long_enough_name'
+        try:
+            for value in ('a', 'b'):
+                self.assertEqual(
+                    await con.fetchval(
+                        q, _SETTING, local_settings={_SETTING: value}),
+                    value)
+            self.assertIn(await con.fetchval(q, _SETTING), (None, ''))
+        finally:
+            await con.close()
+
+    async def test_local_settings_hold_a_bounded_count(self):
+        many = {'asyncpg_test.s{}'.format(i): 'v' for i in range(16384)}
+        with self.assertRaisesRegex(exceptions.InterfaceError, '16383'):
+            await self.con.fetchval('SELECT 1', local_settings=many)
+        most = dict(list(many.items())[:16383])
+        self.assertEqual(
+            await self.con.fetchval(
+                "SELECT current_setting('asyncpg_test.s16382')",
+                local_settings=most),
+            'v')
 
     async def test_local_settings_are_strings(self):
         with self.assertRaisesRegex(exceptions.InterfaceError, 'str'):

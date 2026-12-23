@@ -173,8 +173,7 @@ cdef class CoreProtocol:
                             WriteBuffer bind_data, int32_t limit)
     cdef _bind_execute(self, str portal_name, str stmt_name,
                        WriteBuffer bind_data, int32_t limit)
-    cdef _send_prelude(self, str stmt_name, str query,
-                       WriteBuffer bind_data)
+    cdef _send_local_settings(self, object settings)
     cdef bint _bind_execute_many(self, str portal_name, str stmt_name,
                                  object bind_data, bint return_rows)
     cdef bint _bind_execute_many_more(self, bint first=*)

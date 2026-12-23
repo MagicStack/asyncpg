@@ -1023,23 +1023,52 @@ cdef class CoreProtocol:
 
         self._write(packet)
 
-    cdef _send_prelude(self, str stmt_name, str query,
-                       WriteBuffer bind_data):
-        # Bind and Execute a statement whose replies the caller does not
-        # see, with no Sync after it: the statement that follows, and the
-        # one Sync it ends with, run in the same implicit transaction
-        # (the extended query protocol runs everything before a Sync as
-        # one), in the same write.  A *query* re-parses the statement.
+    cdef _send_local_settings(self, object settings):
+        # Parse, Bind and Execute ``set_config(name, value, true)`` over
+        # the (name, value) pairs, one row each (a target list holds at most
+        # 1664 entries; a row list has no such limit), with no Sync after
+        # them: the statement that follows, and the one Sync it ends with,
+        # run in the same implicit transaction (the extended query protocol
+        # runs everything before a Sync as one), in the same write.  The
+        # statement is parsed with its parameter types stated (text), and
+        # its parameters and rows travel as text, so it needs no Describe:
+        # it costs no round trip of its own, with the statement cache on or
+        # off.  It is unnamed, so it leaves no prepared statement behind.
         cdef:
             WriteBuffer packet
+            WriteBuffer buf
+            Py_ssize_t i
+            Py_ssize_t count = len(settings) * 2
+            list rows = []
 
         self._ensure_connected()
-        if query is not None:
-            packet = self._build_parse_message(stmt_name, query)
-        else:
-            packet = WriteBuffer.new()
-        packet.write_buffer(
-            self._build_bind_message('', stmt_name, bind_data))
+
+        for i in range(0, count, 2):
+            rows.append('(${}, ${})'.format(i + 1, i + 2))
+
+        packet = WriteBuffer.new_message(b'P')
+        packet.write_str('', self.encoding)
+        packet.write_str(
+            'SELECT pg_catalog.set_config(s.name, s.value, true) '
+            'FROM (VALUES ' + ', '.join(rows) + ') AS s(name, value)',
+            self.encoding)
+        packet.write_int16(<int16_t>count)
+        for i in range(count):
+            packet.write_int32(<int32_t>TEXTOID)
+        packet.end_message()
+
+        buf = WriteBuffer.new_message(b'B')
+        buf.write_str('', self.encoding)  # the unnamed portal
+        buf.write_str('', self.encoding)  # the unnamed statement
+        buf.write_int16(0)  # every parameter in text format
+        buf.write_int16(<int16_t>count)
+        for name, value in settings:
+            buf.write_len_prefixed_bytes(name.encode(self.encoding))
+            buf.write_len_prefixed_bytes(value.encode(self.encoding))
+        buf.write_int16(0)  # the rows in text format
+        buf.end_message()
+        packet.write_buffer(buf)
+
         packet.write_buffer(self._build_execute_message('', 0))
         self._in_prelude = True
         self._write(packet)

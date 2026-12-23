@@ -40,12 +40,10 @@ class ConnectionMeta(type):
         return Connection in mro or _ConnectionProxy in mro
 
 
-#: The statement that sets a statement's *local_settings*: every
-#: (name, value) pair, transaction-local (``is_local``), in one statement.
-_LOCAL_SETTINGS_QUERY = (
-    'SELECT pg_catalog.set_config(s.name, s.value, true) '
-    'FROM unnest($1::text[], $2::text[]) AS s(name, value)'
-)
+#: The most *local_settings* one statement carries: each is two parameters
+#: (name, value) of the statement that sets them, and a statement holds at
+#: most 32767 parameters.
+_MAX_LOCAL_SETTINGS = 16383
 
 
 class Connection(metaclass=ConnectionMeta):
@@ -2019,19 +2017,19 @@ class Connection(metaclass=ConnectionMeta):
         record_class=None,
         local_settings=None
     ):
-        timeout = self._protocol._get_timeout(timeout)
-        prelude = prelude_args = None
+        settings = None
         if local_settings:
-            names = list(local_settings.keys())
-            values = list(local_settings.values())
-            for item in names + values:
-                if not isinstance(item, str):
-                    raise exceptions.InterfaceError(
-                        'local_settings maps str to str, got {!r}'.format(
-                            item))
-            prelude = await self._get_statement(
-                _LOCAL_SETTINGS_QUERY, timeout)
-            prelude_args = (names, values)
+            settings = tuple(local_settings.items())
+            for pair in settings:
+                for item in pair:
+                    if not isinstance(item, str):
+                        raise exceptions.InterfaceError(
+                            'local_settings maps str to str, got {!r}'.format(
+                                item))
+            if len(settings) > _MAX_LOCAL_SETTINGS:
+                raise exceptions.InterfaceError(
+                    'local_settings holds at most {} settings, got {}'.format(
+                        _MAX_LOCAL_SETTINGS, len(settings)))
         executor = lambda stmt, timeout: self._protocol.bind_execute(
             state=stmt,
             args=args,
@@ -2039,9 +2037,9 @@ class Connection(metaclass=ConnectionMeta):
             limit=limit,
             return_extra=return_status,
             timeout=timeout,
-            prelude=prelude,
-            prelude_args=prelude_args,
+            local_settings=settings,
         )
+        timeout = self._protocol._get_timeout(timeout)
         if self._query_loggers:
             with self._time_and_log(query, args, timeout):
                 result, stmt = await self._do_execute(
