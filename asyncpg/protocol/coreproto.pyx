@@ -237,7 +237,11 @@ cdef class CoreProtocol:
     cdef _process__bind_execute(self, char mtype):
         if mtype == b'D':
             # DataRow
-            self._parse_data_msgs()
+            if self._in_prelude:
+                # A row of the local settings' statement: not the caller's.
+                self.buffer.discard_message()
+            else:
+                self._parse_data_msgs()
 
         elif mtype == b's':
             # PortalSuspended
@@ -245,8 +249,13 @@ cdef class CoreProtocol:
 
         elif mtype == b'C':
             # CommandComplete
-            self.result_execute_completed = True
-            self._parse_msg_command_complete()
+            if self._in_prelude:
+                # The local settings are set; the statement's replies follow.
+                self.buffer.discard_message()
+                self._in_prelude = False
+            else:
+                self.result_execute_completed = True
+                self._parse_msg_command_complete()
 
         elif mtype == b'E':
             # ErrorResponse
@@ -825,6 +834,7 @@ cdef class CoreProtocol:
         self.result_status_msg = None
         self.result_execute_completed = False
         self._discard_data = False
+        self._in_prelude = False
 
         # executemany support data
         self._execute_iter = None
@@ -1011,6 +1021,27 @@ cdef class CoreProtocol:
 
         packet.write_bytes(SYNC_MESSAGE)
 
+        self._write(packet)
+
+    cdef _send_prelude(self, str stmt_name, str query,
+                       WriteBuffer bind_data):
+        # Bind and Execute a statement whose replies the caller does not
+        # see, with no Sync after it: the statement that follows, and the
+        # one Sync it ends with, run in the same implicit transaction
+        # (the extended query protocol runs everything before a Sync as
+        # one), in the same write.  A *query* re-parses the statement.
+        cdef:
+            WriteBuffer packet
+
+        self._ensure_connected()
+        if query is not None:
+            packet = self._build_parse_message(stmt_name, query)
+        else:
+            packet = WriteBuffer.new()
+        packet.write_buffer(
+            self._build_bind_message('', stmt_name, bind_data))
+        packet.write_buffer(self._build_execute_message('', 0))
+        self._in_prelude = True
         self._write(packet)
 
     cdef _bind_execute(self, str portal_name, str stmt_name,

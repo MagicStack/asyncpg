@@ -145,6 +145,8 @@ class BaseProtocol(CoreProtocol, Generic[_Record]):
         limit: int,
         return_extra: Literal[False],
         timeout: _TimeoutType,
+        prelude: PreparedStatementState[Any] | None = ...,
+        prelude_args: Sequence[object] | None = ...,
     ) -> list[_OtherRecord]: ...
     @overload
     async def bind_execute(
@@ -155,6 +157,8 @@ class BaseProtocol(CoreProtocol, Generic[_Record]):
         limit: int,
         return_extra: Literal[True],
         timeout: _TimeoutType,
+        prelude: PreparedStatementState[Any] | None = ...,
+        prelude_args: Sequence[object] | None = ...,
     ) -> tuple[list[_OtherRecord], bytes, bool]: ...
     @overload
     async def bind_execute(
@@ -165,6 +169,8 @@ class BaseProtocol(CoreProtocol, Generic[_Record]):
         limit: int,
         return_extra: bool,
         timeout: _TimeoutType,
+        prelude: PreparedStatementState[Any] | None = ...,
+        prelude_args: Sequence[object] | None = ...,
     ) -> list[_OtherRecord] | tuple[list[_OtherRecord], bytes, bool]: ...
     async def bind_execute_many(
         self,

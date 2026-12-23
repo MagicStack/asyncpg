@@ -72,6 +72,8 @@ cdef class CoreProtocol:
         ReadBuffer buffer
         bint _skip_discard
         bint _discard_data
+        # True while the replies to a statement's local settings are read
+        bint _in_prelude
 
         # executemany support data
         object _execute_iter
@@ -171,6 +173,8 @@ cdef class CoreProtocol:
                             WriteBuffer bind_data, int32_t limit)
     cdef _bind_execute(self, str portal_name, str stmt_name,
                        WriteBuffer bind_data, int32_t limit)
+    cdef _send_prelude(self, str stmt_name, str query,
+                       WriteBuffer bind_data)
     cdef bint _bind_execute_many(self, str portal_name, str stmt_name,
                                  object bind_data, bint return_rows)
     cdef bint _bind_execute_many_more(self, bint first=*)

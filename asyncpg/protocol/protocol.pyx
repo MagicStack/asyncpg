@@ -168,15 +168,30 @@ cdef class BaseProtocol(CoreProtocol):
         limit: int,
         return_extra: bool,
         timeout,
+        prelude: PreparedStatementState = None,
+        prelude_args=None,
     ):
+        cdef WriteBuffer prelude_buf = None
+
         timeout = self._get_timeout_impl(timeout)
         timeout = await self._wait_for_cancellation(timeout)
 
         self._check_state()
         args_buf = state._encode_bind_msg(args)
+        if prelude is not None:
+            prelude_buf = prelude._encode_bind_msg(prelude_args)
 
         waiter = self._new_waiter(timeout)
         try:
+            if prelude is not None:
+                # The prelude runs first, in the statement's own implicit
+                # transaction: its Parse (if any) is written before the
+                # statement's, so two unnamed statements re-parse in turn.
+                self._send_prelude(
+                    prelude.name,
+                    None if prelude.prepared else prelude.query,
+                    prelude_buf)
+
             if not state.prepared:
                 self._send_parse_message(state.name, state.query)
 

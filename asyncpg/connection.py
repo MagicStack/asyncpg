@@ -40,6 +40,14 @@ class ConnectionMeta(type):
         return Connection in mro or _ConnectionProxy in mro
 
 
+#: The statement that sets a statement's *local_settings*: every
+#: (name, value) pair, transaction-local (``is_local``), in one statement.
+_LOCAL_SETTINGS_QUERY = (
+    'SELECT pg_catalog.set_config(s.name, s.value, true) '
+    'FROM unnest($1::text[], $2::text[]) AS s(name, value)'
+)
+
+
 class Connection(metaclass=ConnectionMeta):
     """A representation of a database session.
 
@@ -322,6 +330,7 @@ class Connection(metaclass=ConnectionMeta):
         query: str,
         *args,
         timeout: typing.Optional[float]=None,
+        local_settings: typing.Optional[typing.Mapping[str, str]]=None,
     ) -> str:
         """Execute an SQL command (or commands).
 
@@ -345,6 +354,9 @@ class Connection(metaclass=ConnectionMeta):
 
         :param args: Query arguments.
         :param float timeout: Optional timeout value in seconds.
+        :param local_settings:
+            Optional mapping of configuration parameter names to values,
+            set for this one command only; see :meth:`fetch`.
         :return str: Status of the last SQL command.
 
         When query arguments are provided, the command is executed as a
@@ -369,7 +381,7 @@ class Connection(metaclass=ConnectionMeta):
         """
         self._check_open()
 
-        if not args:
+        if not args and not local_settings:
             if self._query_loggers:
                 with self._time_and_log(query, args, timeout):
                     result = await self._protocol.query(query, timeout)
@@ -383,6 +395,7 @@ class Connection(metaclass=ConnectionMeta):
             0,
             timeout,
             return_status=True,
+            local_settings=local_settings,
         )
         return status.decode()
 
@@ -691,7 +704,8 @@ class Connection(metaclass=ConnectionMeta):
         query,
         *args,
         timeout=None,
-        record_class=None
+        record_class=None,
+        local_settings=None
     ) -> list:
         """Run a query and return the results as a list of :class:`Record`.
 
@@ -705,6 +719,15 @@ class Connection(metaclass=ConnectionMeta):
             If specified, the class to use for records returned by this method.
             Must be a subclass of :class:`~asyncpg.Record`.  If not specified,
             a per-connection *record_class* is used.
+        :param local_settings:
+            Optional mapping of configuration parameter names to values,
+            each set with ``set_config(name, value, true)`` for this one
+            query only.  They are sent with the query, in the same network
+            round trip and before the same ``Sync``, so they hold in the
+            query's own implicit transaction (or the enclosing explicit
+            one) and are gone after it: nothing is left on the connection,
+            which suits a pooled connection or a transaction-mode pooler.
+            An error in setting them is raised and the query is not run.
 
         :return list:
             A list of :class:`~asyncpg.Record` instances.  If specified, the
@@ -720,9 +743,12 @@ class Connection(metaclass=ConnectionMeta):
             0,
             timeout,
             record_class=record_class,
+            local_settings=local_settings,
         )
 
-    async def fetchval(self, query, *args, column=0, timeout=None):
+    async def fetchval(
+        self, query, *args, column=0, timeout=None, local_settings=None
+    ):
         """Run a query and return a value in the first row.
 
         :param str query: Query text.
@@ -733,12 +759,16 @@ class Connection(metaclass=ConnectionMeta):
                             If not specified, defaults to the value of
                             ``command_timeout`` argument to the ``Connection``
                             instance constructor.
+        :param local_settings:
+            Optional mapping of configuration parameter names to values,
+            set for this one query only; see :meth:`fetch`.
 
         :return: The value of the specified column of the first record, or
                  None if no records were returned by the query.
         """
         self._check_open()
-        data = await self._execute(query, args, 1, timeout)
+        data = await self._execute(
+            query, args, 1, timeout, local_settings=local_settings)
         if not data:
             return None
         return data[0][column]
@@ -748,7 +778,8 @@ class Connection(metaclass=ConnectionMeta):
         query,
         *args,
         timeout=None,
-        record_class=None
+        record_class=None,
+        local_settings=None
     ):
         """Run a query and return the first row.
 
@@ -762,6 +793,9 @@ class Connection(metaclass=ConnectionMeta):
             If specified, the class to use for the value returned by this
             method.  Must be a subclass of :class:`~asyncpg.Record`.
             If not specified, a per-connection *record_class* is used.
+        :param local_settings:
+            Optional mapping of configuration parameter names to values,
+            set for this one query only; see :meth:`fetch`.
 
         :return:
             The first row as a :class:`~asyncpg.Record` instance, or None if
@@ -778,6 +812,7 @@ class Connection(metaclass=ConnectionMeta):
             1,
             timeout,
             record_class=record_class,
+            local_settings=local_settings,
         )
         if not data:
             return None
@@ -1898,7 +1933,8 @@ class Connection(metaclass=ConnectionMeta):
         *,
         return_status=False,
         ignore_custom_codec=False,
-        record_class=None
+        record_class=None,
+        local_settings=None
     ):
         with self._stmt_exclusive_section:
             result, _ = await self.__execute(
@@ -1909,6 +1945,7 @@ class Connection(metaclass=ConnectionMeta):
                 return_status=return_status,
                 record_class=record_class,
                 ignore_custom_codec=ignore_custom_codec,
+                local_settings=local_settings,
             )
         return result
 
@@ -1979,8 +2016,22 @@ class Connection(metaclass=ConnectionMeta):
         *,
         return_status=False,
         ignore_custom_codec=False,
-        record_class=None
+        record_class=None,
+        local_settings=None
     ):
+        timeout = self._protocol._get_timeout(timeout)
+        prelude = prelude_args = None
+        if local_settings:
+            names = list(local_settings.keys())
+            values = list(local_settings.values())
+            for item in names + values:
+                if not isinstance(item, str):
+                    raise exceptions.InterfaceError(
+                        'local_settings maps str to str, got {!r}'.format(
+                            item))
+            prelude = await self._get_statement(
+                _LOCAL_SETTINGS_QUERY, timeout)
+            prelude_args = (names, values)
         executor = lambda stmt, timeout: self._protocol.bind_execute(
             state=stmt,
             args=args,
@@ -1988,8 +2039,9 @@ class Connection(metaclass=ConnectionMeta):
             limit=limit,
             return_extra=return_status,
             timeout=timeout,
+            prelude=prelude,
+            prelude_args=prelude_args,
         )
-        timeout = self._protocol._get_timeout(timeout)
         if self._query_loggers:
             with self._time_and_log(query, args, timeout):
                 result, stmt = await self._do_execute(
