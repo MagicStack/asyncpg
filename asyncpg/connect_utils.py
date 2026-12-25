@@ -219,6 +219,10 @@ def _parse_hostlist(hostlist, port, *, unquote=False):
         port = _validate_port_spec(hostspecs, port)
 
     for i, hostspec in enumerate(hostspecs):
+        if not hostspec:
+            raise exceptions.ClientConfigurationError(
+                'empty host in the connection string: {!r}'.format(hostlist)
+            )
         if hostspec[0] == '/':
             # Unix socket
             addr = hostspec
