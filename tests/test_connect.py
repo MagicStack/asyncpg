@@ -1050,6 +1050,30 @@ class TestConnectParams(tb.TestCase):
             )
         },
         {
+            'name': 'dsn_host_trailing_comma',
+            'dsn': 'postgresql://user@host1,/db',
+            'error': (
+                exceptions.ClientConfigurationError,
+                'empty host in the connection string'
+            )
+        },
+        {
+            'name': 'dsn_host_leading_comma',
+            'dsn': 'postgresql://user@,host2/db',
+            'error': (
+                exceptions.ClientConfigurationError,
+                'empty host in the connection string'
+            )
+        },
+        {
+            'name': 'dsn_host_consecutive_commas',
+            'dsn': 'postgresql://user@host1,,host2/db',
+            'error': (
+                exceptions.ClientConfigurationError,
+                'empty host in the connection string'
+            )
+        },
+        {
             'name': 'dsn_only_quoted_unix_host_port_in_params',
             'dsn': 'postgres://user@?port=56226&host=%2Ftmp',
             'result': (
