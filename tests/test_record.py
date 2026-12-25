@@ -10,6 +10,7 @@ import collections
 import gc
 import pickle
 import sys
+import threading
 
 import asyncpg
 from asyncpg import _testbase as tb
@@ -74,6 +75,28 @@ class TestRecord(tb.ConnectedTestCase):
         for _ in range(10000):
             Record(R_A, (42,))
             Record(R_AB, (42, 42,))
+
+    def test_record_freelist_threads(self):
+        # Records freed in a thread must not outlive the thread (#1423).
+        num_threads = 10
+        num_records = 1000
+
+        def create_records():
+            records = [Record(R_AB, (1, 2)) for _ in range(num_records)]
+            del records
+
+        def run_threads():
+            for _ in range(num_threads):
+                thread = threading.Thread(target=create_records)
+                thread.start()
+                thread.join()
+            gc.collect()
+
+        run_threads()  # warm up
+        before = sys.getallocatedblocks()
+        run_threads()
+        leaked = sys.getallocatedblocks() - before
+        self.assertLess(leaked, num_records)
 
     def test_record_len_getindex(self):
         r = Record(R_A, (42,))

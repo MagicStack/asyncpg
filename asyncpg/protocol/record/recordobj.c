@@ -28,17 +28,14 @@ static size_t ApgRecord_MAXSIZE =
 #define ApgRecord_MAXFREELIST 2000
 
 typedef struct {
-    ApgRecordObject *freelist[ApgRecord_MAXSAVESIZE];
-    int numfree[ApgRecord_MAXSAVESIZE];
-} record_freelist_state;
-
-typedef struct {
     PyTypeObject *ApgRecord_Type;
     PyTypeObject *ApgRecordDesc_Type;
     PyTypeObject *ApgRecordIter_Type;
     PyTypeObject *ApgRecordItems_Type;
 
-    Py_tss_t freelist_key;  // TSS key for per-thread record_freelist_state
+    /* Free lists by record size, unused in free-threaded builds */
+    ApgRecordObject *freelist[ApgRecord_MAXSAVESIZE];
+    int numfree[ApgRecord_MAXSAVESIZE];
 } record_module_state;
 
 static inline record_module_state *
@@ -76,28 +73,86 @@ find_module_state_by_def(PyTypeObject *type)
     return get_module_state(mod);
 }
 
-static inline record_freelist_state *
-get_freelist_state(record_module_state *state)
-{
-    record_freelist_state *freelist;
+/* The free lists are protected by the GIL, so free-threaded builds do
+   without them.
 
-    freelist = (record_freelist_state *)PyThread_tss_get(&state->freelist_key);
-    if (freelist == NULL) {
-        freelist = (record_freelist_state *)PyMem_Calloc(
-            1, sizeof(record_freelist_state));
-        if (freelist == NULL) {
-            PyErr_NoMemory();
-            return NULL;
-        }
-        if (PyThread_tss_set(&state->freelist_key, (void *)freelist) != 0) {
-            PyMem_Free(freelist);
-            PyErr_SetString(
-                PyExc_SystemError, "failed to set thread-specific data");
-            return NULL;
+   Records on a free list are linked through their first item, and do not
+   hold a reference to their type. */
+#ifndef Py_GIL_DISABLED
+
+/* Return a new reference to a saved record, or NULL if there is none. */
+static inline ApgRecordObject *
+freelist_pop(record_module_state *state, Py_ssize_t size)
+{
+    ApgRecordObject *o;
+
+    if (size >= ApgRecord_MAXSAVESIZE || state->freelist[size] == NULL) {
+        return NULL;
+    }
+
+    o = state->freelist[size];
+    state->freelist[size] = (ApgRecordObject *)o->ob_item[0];
+    state->numfree[size]--;
+    Py_INCREF(state->ApgRecord_Type);
+    _Py_NewReference((PyObject *)o);
+    return o;
+}
+
+/* Save a dead record for reuse.  Return 0 if it must be freed instead. */
+static inline int
+freelist_push(record_module_state *state, ApgRecordObject *o)
+{
+    Py_ssize_t size = Py_SIZE(o);
+
+    if (size == 0 || size >= ApgRecord_MAXSAVESIZE ||
+        state->numfree[size] >= ApgRecord_MAXFREELIST ||
+        Py_TYPE(o) != state->ApgRecord_Type)
+    {
+        return 0;
+    }
+
+    o->ob_item[0] = (PyObject *)state->freelist[size];
+    state->freelist[size] = o;
+    state->numfree[size]++;
+    return 1;
+}
+
+static void
+freelist_clear(record_module_state *state)
+{
+    for (int i = 0; i < ApgRecord_MAXSAVESIZE; i++) {
+        ApgRecordObject *o = state->freelist[i];
+        state->freelist[i] = NULL;
+        state->numfree[i] = 0;
+        while (o != NULL) {
+            ApgRecordObject *next = (ApgRecordObject *)o->ob_item[0];
+            PyObject_GC_Del(o);
+            o = next;
         }
     }
-    return freelist;
 }
+
+#else
+
+static inline ApgRecordObject *
+freelist_pop(record_module_state *Py_UNUSED(state), Py_ssize_t Py_UNUSED(size))
+{
+    return NULL;
+}
+
+static inline int
+freelist_push(record_module_state *Py_UNUSED(state),
+              ApgRecordObject *Py_UNUSED(o))
+{
+    return 0;
+}
+
+static inline void
+freelist_clear(record_module_state *Py_UNUSED(state))
+{
+}
+
+#endif
 
 PyObject *
 make_record(PyTypeObject *type, PyObject *desc, Py_ssize_t size,
@@ -114,22 +169,8 @@ make_record(PyTypeObject *type, PyObject *desc, Py_ssize_t size,
     }
 
     if (type == state->ApgRecord_Type) {
-        record_freelist_state *freelist = NULL;
-
-        if (size < ApgRecord_MAXSAVESIZE) {
-            freelist = get_freelist_state(state);
-            if (freelist != NULL && freelist->freelist[size] != NULL) {
-                o = freelist->freelist[size];
-                freelist->freelist[size] = (ApgRecordObject *)o->ob_item[0];
-                freelist->numfree[size]--;
-                _Py_NewReference((PyObject *)o);
-            }
-            else {
-                freelist = NULL;
-            }
-        }
-
-        if (freelist == NULL) {
+        o = freelist_pop(state, size);
+        if (o == NULL) {
             if ((size_t)size > ApgRecord_MAXSIZE) {
                 return PyErr_NoMemory();
             }
@@ -175,7 +216,6 @@ record_dealloc(PyObject *self)
     Py_ssize_t len = Py_SIZE(o);
     PyTypeObject *tp = Py_TYPE(o);
     record_module_state *state;
-    int skip_dealloc = 0;
 
     state = find_module_state_by_def(tp);
     if (state == NULL) {
@@ -195,20 +235,11 @@ record_dealloc(PyObject *self)
         Py_XDECREF(o->ob_item[i]);
     }
 
-    if (len < ApgRecord_MAXSAVESIZE && tp == state->ApgRecord_Type) {
-        record_freelist_state *freelist = get_freelist_state(state);
-        if (freelist != NULL && freelist->numfree[len] < ApgRecord_MAXFREELIST) {
-            o->ob_item[0] = (PyObject *)freelist->freelist[len];
-            freelist->numfree[len]++;
-            freelist->freelist[len] = o;
-            skip_dealloc = 1;
-        }
+    if (!freelist_push(state, o)) {
+        tp->tp_free(self);
     }
 
-    if (!skip_dealloc) {
-        tp->tp_free(self);
-        Py_DECREF(tp);
-    }
+    Py_DECREF(tp);
 
     Py_TRASHCAN_END
 }
@@ -1169,13 +1200,6 @@ record_module_exec(PyObject *module)
         return -1;
     }
 
-    if (PyThread_tss_create(&state->freelist_key) != 0) {
-        PyErr_SetString(
-            PyExc_SystemError,
-            "failed to create TSS key for record freelist");
-        return -1;
-    }
-
 #define CREATE_TYPE(m, tp, spec)                                      \
     do {                                                              \
         tp = (PyTypeObject *)PyType_FromModuleAndSpec(m, spec, NULL); \
@@ -1226,26 +1250,7 @@ record_module_clear(PyObject *module)
         return 0;
     }
 
-    if (PyThread_tss_is_created(&state->freelist_key)) {
-        record_freelist_state *freelist =
-            (record_freelist_state *)PyThread_tss_get(&state->freelist_key);
-        if (freelist != NULL) {
-            for (int i = 0; i < ApgRecord_MAXSAVESIZE; i++) {
-                ApgRecordObject *op = freelist->freelist[i];
-                while (op != NULL) {
-                    ApgRecordObject *next = (ApgRecordObject *)(op->ob_item[0]);
-                    PyObject_GC_Del(op);
-                    op = next;
-                }
-                freelist->freelist[i] = NULL;
-                freelist->numfree[i] = 0;
-            }
-            PyMem_Free(freelist);
-            PyThread_tss_set(&state->freelist_key, NULL);
-        }
-
-        PyThread_tss_delete(&state->freelist_key);
-    }
+    freelist_clear(state);
 
     Py_CLEAR(state->ApgRecord_Type);
     Py_CLEAR(state->ApgRecordDesc_Type);
