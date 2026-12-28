@@ -2,7 +2,7 @@
 name = "asyncpg"
 description = "An asyncio PostgreSQL driver"
 authors = [{name = "MagicStack Inc", email = "hello@magic.io"}]
-requires-python = '>=3.9.0'
+requires-python = '>=3.10.0'
 readme = "README.rst"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -19,7 +19,6 @@ classifiers = [
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -30,6 +29,7 @@ classifiers = [
     "Topic :: Database :: Front-Ends",
 ]
 dependencies = [
+    "aiocapi>=0.1.1",
     'async_timeout>=4.0.3; python_version < "3.11.0"',
 ]
 
@@ -63,7 +63,8 @@ docs = [
 requires = [
     "setuptools>=77.0.3",
     "packaging>=24.0",
-    "Cython>=3.2.1,<4.0.0"
+    "Cython>=3.2.1,<4.0.0",
+    "aiocapi>=0.1.1"
 ]
 build-backend = "setuptools.build_meta"
 

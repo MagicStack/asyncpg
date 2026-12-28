@@ -36,7 +36,7 @@ cdef class BaseProtocol(CoreProtocol):
         object cancel_waiter
         object waiter
         bint return_extra
-        object create_future
+        # object create_future
         object timeout_handle
         object conref
         type record_class
@@ -53,6 +53,7 @@ cdef class BaseProtocol(CoreProtocol):
 
         PreparedStatementState statement
 
+    cdef create_future(self)
     cdef get_connection(self)
 
     cdef _get_timeout_impl(self, timeout)

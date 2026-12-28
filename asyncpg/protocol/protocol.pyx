@@ -7,8 +7,8 @@
 
 # cython: language_level=3
 
-cimport cython
 cimport cpython
+cimport cython
 
 import asyncio
 import builtins
@@ -18,36 +18,37 @@ import socket
 import time
 import weakref
 
-from asyncpg.pgproto.pgproto cimport (
-    WriteBuffer,
-    ReadBuffer,
-
-    FRBuffer,
-    frb_init,
-    frb_read,
-    frb_read_all,
-    frb_slice_from,
-    frb_check,
-    frb_set_len,
-    frb_get_len,
+cimport aiocapi
+from libc.stdint cimport (
+    INT32_MAX, 
+    UINT32_MAX, 
+    int8_t, 
+    int16_t, 
+    int32_t,
+    int64_t, 
+    uint8_t, 
+    uint16_t, 
+    uint32_t, 
+    uint64_t
 )
 
 from asyncpg.pgproto cimport pgproto
-from asyncpg.protocol cimport cpythonx
-from asyncpg.protocol cimport recordcapi
+from asyncpg.pgproto.pgproto cimport (
+    FRBuffer, ReadBuffer, WriteBuffer,
+    frb_check, frb_get_len, frb_init,
+    frb_read, frb_read_all, frb_set_len,
+    frb_slice_from
+)
+from asyncpg.protocol cimport cpythonx, recordcapi
 
-from libc.stdint cimport int8_t, uint8_t, int16_t, uint16_t, \
-                         int32_t, uint32_t, int64_t, uint64_t, \
-                         INT32_MAX, UINT32_MAX
-
-from asyncpg.exceptions import _base as apg_exc_base
 from asyncpg import compat
-from asyncpg import types as apg_types
 from asyncpg import exceptions as apg_exc
+from asyncpg import types as apg_types
+from asyncpg.exceptions import _base as apg_exc_base
 
 from asyncpg.pgproto cimport hton
-from asyncpg.protocol.record import Record, RecordDescriptor
 
+from asyncpg.protocol.record import Record, RecordDescriptor
 
 include "consts.pxi"
 include "pgtypes.pxi"
@@ -70,6 +71,7 @@ include "coreproto.pyx"
 include "prepared_stmt.pyx"
 
 
+aiocapi.import_aiocapi()
 NO_TIMEOUT = object()
 
 
@@ -103,10 +105,13 @@ cdef class BaseProtocol(CoreProtocol):
 
         self._is_ssl = False
 
-        try:
-            self.create_future = loop.create_future
-        except AttributeError:
-            self.create_future = self._create_future_fallback
+        # try:
+        #     self.create_future = loop.create_future
+        # except AttributeError:
+        #     self.create_future = self._create_future_fallback
+
+    cdef create_future(self):
+        return aiocapi.Future_New(self.loop)
 
     def set_connection(self, connection):
         self.conref = weakref.ref(connection)
@@ -602,8 +607,8 @@ cdef class BaseProtocol(CoreProtocol):
                     # calling protocol.connection_lost().
                     pass
         finally:
-            if close_waiter is not None and not close_waiter.done():
-                close_waiter.cancel()
+            if close_waiter is not None and not aiocapi.Future_Done(close_waiter):
+                aiocapi.Future_CancelNoMessage(close_waiter)
             if self.timeout_handle is not None:
                 self.timeout_handle.cancel()
                 self.timeout_handle = None
@@ -642,12 +647,12 @@ cdef class BaseProtocol(CoreProtocol):
         self._set_state(PROTOCOL_CANCELLED)
 
     def _on_timeout(self, fut):
-        if self.waiter is not fut or fut.done() or \
+        if self.waiter is not fut or aiocapi.Future_Done(fut) or \
                 self.cancel_waiter is not None or \
                 self.timeout_handle is None:
             return
         self._request_cancel()
-        self.waiter.set_exception(asyncio.TimeoutError())
+        aiocapi.Future_SetException(self.waiter, asyncio.TimeoutError())
 
     def _on_waiter_completed(self, fut):
         if self.timeout_handle:
@@ -655,19 +660,20 @@ cdef class BaseProtocol(CoreProtocol):
             self.timeout_handle = None
         if fut is not self.waiter or self.cancel_waiter is not None:
             return
-        if fut.cancelled():
+        if aiocapi.Future_Cancelled(fut):
             self._request_cancel()
 
-    def _create_future_fallback(self):
-        return asyncio.Future(loop=self.loop)
+    # TODO: this can be removed in favor of aiocapi
+    # def _create_future_fallback(self):
+    #     return asyncio.Future(loop=self.loop)
 
     cdef _complete_cancel_waiters(self):
         if (self.cancel_sent_waiter is not None and
-                not self.cancel_sent_waiter.done()):
-            self.cancel_sent_waiter.set_result(None)
+                not aiocapi.Future_Done(self.cancel_sent_waiter)):
+            aiocapi.Future_SetResult(self.cancel_sent_waiter, None)
         self.cancel_sent_waiter = None
-        if self.cancel_waiter is not None and not self.cancel_waiter.done():
-            self.cancel_waiter.set_result(None)
+        if self.cancel_waiter is not None and not aiocapi.Future_Done(self.cancel_waiter):
+            aiocapi.Future_SetResult(self.cancel_waiter, None)
         self.cancel_waiter = None
 
     async def _drain_cancels(self):
@@ -678,7 +684,7 @@ cdef class BaseProtocol(CoreProtocol):
             await self._wait_for_cancellation()
 
     cdef _handle_waiter_on_connection_lost(self, cause):
-        if self.waiter is not None and not self.waiter.done():
+        if self.waiter is not None and not aiocapi.Future_Done(self.waiter):
             msg = 'connection was closed in the middle of operation'
             if (self.result_type == RESULT_FAILED and
                     isinstance(self.result, dict)):
@@ -694,7 +700,7 @@ cdef class BaseProtocol(CoreProtocol):
             exc = apg_exc.ConnectionDoesNotExistError(msg)
             if cause is not None:
                 exc.__cause__ = cause
-            self.waiter.set_exception(exc)
+            aiocapi.Future_SetException(self.waiter, exc)
         self.waiter = None
         self._complete_cancel_waiters()
 
@@ -837,11 +843,11 @@ cdef class BaseProtocol(CoreProtocol):
         # here in case the sink is slow to process the output.
         self.pause_reading()
 
-        waiter.set_result((self.result, copy_done, status_msg))
+        aiocapi.Future_SetResult(waiter, (self.result, copy_done, status_msg))
 
     cdef _on_result__copy_in(self, object waiter):
         status_msg = self.result_status_msg.decode(self.encoding)
-        waiter.set_result(status_msg)
+        aiocapi.Future_SetResult(waiter, status_msg)
 
     cdef _decode_row(self, const char* buf, ssize_t buf_len):
         if PG_DEBUG:
@@ -852,6 +858,7 @@ cdef class BaseProtocol(CoreProtocol):
         return self.statement._decode_row(buf, buf_len)
 
     cdef _dispatch_result(self):
+        cdef aiocapi.FutureState w_state 
         waiter = self.waiter
         self.waiter = None
 
@@ -859,10 +866,12 @@ cdef class BaseProtocol(CoreProtocol):
             if waiter is None:
                 raise apg_exc.InternalClientError('_on_result: waiter is None')
 
-        if waiter.cancelled():
+        w_state = aiocapi.Future_GetState(self.waiter)
+
+        if w_state == aiocapi.FUT_CANCELLED:
             return
 
-        if waiter.done():
+        if w_state != aiocapi.FUT_PENDING:
             raise apg_exc.InternalClientError('_on_result: waiter is done')
 
         if self.result_type == RESULT_FAILED:
@@ -871,7 +880,7 @@ cdef class BaseProtocol(CoreProtocol):
                     self.result, query=self.last_query)
             else:
                 exc = self.result
-            waiter.set_exception(exc)
+            aiocapi.Future_SetException(waiter, exc)
             return
 
         try:
@@ -926,12 +935,12 @@ cdef class BaseProtocol(CoreProtocol):
 
         if self.cancel_waiter is not None:
             # We have received the result of a cancelled command.
-            if not self.cancel_waiter.done():
+            if not aiocapi.Future_Done(self.cancel_waiter):
                 # The cancellation future might have been cancelled
                 # by the cancellation of the entire task running the query.
-                self.cancel_waiter.set_result(None)
+                aiocapi.Future_SetResult(self.cancel_waiter, None)
             self.cancel_waiter = None
-            if self.waiter is not None and self.waiter.done():
+            if self.waiter is not None and aiocapi.Future_Done(self.waiter):
                 self.waiter = None
             if self.waiter is None:
                 return
@@ -957,11 +966,11 @@ cdef class BaseProtocol(CoreProtocol):
         if self.closing:
             # The connection was lost because
             # Protocol.close() was called
-            if self.waiter is not None and not self.waiter.done():
+            if self.waiter is not None and not aiocapi.Future_Done(self.waiter):
                 if exc is None:
-                    self.waiter.set_result(None)
+                    aiocapi.Future_SetResult(self.waiter, None)
                 else:
-                    self.waiter.set_exception(exc)
+                    aiocapi.Future_SetException(self.waiter, exc)
             self.waiter = None
             self._complete_cancel_waiters()
         else:

@@ -7,8 +7,8 @@
 
 import sys
 
-if sys.version_info < (3, 9):
-    raise RuntimeError('asyncpg requires Python 3.9 or greater')
+if sys.version_info < (3, 10):
+    raise RuntimeError('asyncpg requires Python 3.10 or greater')
 
 import os
 import os.path
@@ -25,7 +25,7 @@ import setuptools
 from setuptools.command import build_py as setuptools_build_py
 from setuptools.command import sdist as setuptools_sdist
 from setuptools.command import build_ext as setuptools_build_ext
-
+import aiocapi
 
 CYTHON_DEPENDENCY = 'Cython>=3.2.1,<4.0.0'
 
@@ -268,7 +268,7 @@ _ = setuptools.setup(
         setuptools.extension.Extension(
             "asyncpg.protocol.protocol",
             ["asyncpg/protocol/protocol.pyx"],
-            include_dirs=['asyncpg/pgproto/'],
+            include_dirs=['asyncpg/pgproto/', aiocapi.get_include()],
             extra_compile_args=CFLAGS,
             extra_link_args=LDFLAGS),
     ],
