@@ -2113,6 +2113,48 @@ class Connection(metaclass=ConnectionMeta):
         return result, stmt
 
 
+class _ConnectContext(collections.abc.Coroutine):
+    """Keep connect() schedulable as a coroutine, including by create_task."""
+
+    __slots__ = ('_coro', '_con')
+
+    def __init__(self, coro):
+        self._coro = coro
+
+    def __await__(self):
+        return self._coro.__await__()
+
+    def send(self, value):
+        return self._coro.send(value)
+
+    def throw(self, *args):
+        return self._coro.throw(*args)
+
+    def close(self):
+        return self._coro.close()
+
+    async def __aenter__(self):
+        self._con = await self._coro
+        return self._con
+
+    async def __aexit__(self, exc_type, exc, tb):
+        try:
+            await self._con.close()
+        finally:
+            del self._con
+
+
+def _connect_context(func):
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        return _ConnectContext(func(*args, **kwargs))
+
+    if sys.version_info >= (3, 12):
+        return inspect.markcoroutinefunction(wrapper)
+    return wrapper
+
+
+@_connect_context
 async def connect(dsn=None, *,
                   host=None, port=None,
                   user=None, password=None, passfile=None,
@@ -2471,6 +2513,11 @@ async def connect(dsn=None, *,
        ``ClientConfigurationError``.
        SSL contexts created by asyncpg now set the ``postgresql`` ALPN
        protocol, which PostgreSQL 17+ requires for direct SSL connections.
+
+    .. versionchanged:: 0.33.0
+       The coroutine returned by ``connect()`` can also be used as an
+       asynchronous context manager.  It opens a connection on entry
+       and closes it on exit.
 
     .. _SSLContext: https://docs.python.org/3/library/ssl.html#ssl.SSLContext
     .. _create_default_context:
