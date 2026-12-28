@@ -1760,6 +1760,43 @@ class TestConnectionCleanup(tb.TestCase):
 
 class TestConnection(tb.ConnectedTestCase):
 
+    async def test_connect_context(self):
+        async with self.connect() as con:
+            self.assertEqual(await con.fetchval('SELECT 42'), 42)
+            self.assertFalse(con.is_in_transaction())
+        self.assertTrue(con.is_closed())
+
+    async def test_connect_context_error(self):
+        with self.assertRaisesRegex(ValueError, 'body'):
+            async with self.connect() as con:
+                raise ValueError('body')
+        self.assertTrue(con.is_closed())
+
+    async def test_connect_context_cancel(self):
+        async def run():
+            nonlocal con
+            async with self.connect() as con:
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+
+        con = None
+        with self.assertRaises(asyncio.CancelledError):
+            await self.loop.create_task(run())
+        self.assertTrue(con.is_closed())
+
+    async def test_connect_context_enter_failure(self):
+        with self.assertRaisesRegex(asyncpg.InterfaceError,
+                                    'connection_class'):
+            async with self.connect(connection_class=object):
+                self.fail('unexpected connection')
+
+    async def test_connect_context_task(self):
+        con = await self.loop.create_task(self.connect())
+        try:
+            self.assertEqual(await con.fetchval('SELECT 42'), 42)
+        finally:
+            await con.close()
+
     async def test_connection_cancelled_during_transport_setup(self):
         for connection_lost_first in (False, True):
             with self.subTest(connection_lost_first=connection_lost_first):

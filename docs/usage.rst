@@ -47,6 +47,18 @@ which provides methods to run queries and manage transactions.
     asyncio.run(main())
 
 
+To close the connection automatically, even if a query raises an
+exception, use ``async with`` directly on ``connect()``:
+
+.. code-block:: python
+
+    async with asyncpg.connect('postgresql://postgres@localhost/test') as conn:
+        row = await conn.fetchrow('SELECT * FROM users WHERE name = $1', 'Bob')
+
+This manages the lifetime of the connection.  To group statements in a
+transaction, use ``async with conn.transaction():`` inside the block.
+
+
 .. note::
 
    asyncpg uses the native PostgreSQL syntax for query arguments: ``$n``.
