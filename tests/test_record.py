@@ -14,6 +14,7 @@ import sys
 import asyncpg
 from asyncpg import _testbase as tb
 from asyncpg.protocol.protocol import _create_record as Record
+from asyncpg.protocol.record import RecordDescriptor
 
 
 R_A = collections.OrderedDict([('a', 0)])
@@ -280,6 +281,33 @@ class TestRecord(tb.ConnectedTestCase):
         self.assertEqual(
             sorted([r1, r2, r3, r4, r5, r6, r7]),
             [r1, r2, r3, r6, r7, r4, r5])
+
+    def test_record_cmp_subclass_refcount(self):
+        class Value:
+            def __init__(self, value):
+                self.value = value
+
+            def __lt__(self, other):
+                return self.value < other.value
+
+        x = Value(1)
+        y = Value(2)
+
+        class SubRecord(asyncpg.Record):
+            values = (x, 1)
+
+            def __getitem__(self, index):
+                return self.values[index]
+
+        desc = RecordDescriptor({'a': 0, 'b': 1}, ('a', 'b'))
+        r = desc.make_record(SubRecord, 2)
+
+        with self.checkref(x):
+            for _ in range(100):
+                self.assertFalse(r == (x, 2))
+                self.assertFalse((x, 2) == r)
+                self.assertTrue(r < (y, 0))
+                self.assertFalse((y, 0) < r)
 
     def test_record_get(self):
         r = Record(R_AB, (42, 43))

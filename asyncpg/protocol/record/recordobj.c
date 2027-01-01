@@ -343,6 +343,18 @@ record_richcompare(PyObject *v, PyObject *w, int op)
 #define W_ITEM(i)                        \
     (w_is_tuple ? PyTuple_GET_ITEM(w, i) \
                 : (w_is_record ? ApgRecord_GET_ITEM(w, i) : PySequence_GetItem(w, i)))
+#define V_RELEASE(o)                                         \
+    do {                                                     \
+        if (!v_is_tuple && !v_is_record) {                   \
+            Py_DECREF(o);                                    \
+        }                                                    \
+    } while (0)
+#define W_RELEASE(o)                                         \
+    do {                                                     \
+        if (!w_is_tuple && !w_is_record) {                   \
+            Py_DECREF(o);                                    \
+        }                                                    \
+    } while (0)
 
     vlen = Py_SIZE(v);
     wlen = Py_SIZE(w);
@@ -362,7 +374,18 @@ record_richcompare(PyObject *v, PyObject *w, int op)
      * vlen and wlen across the comparison calls.
      */
     for (i = 0; i < vlen && i < wlen; i++) {
-        comp = PyObject_RichCompareBool(V_ITEM(i), W_ITEM(i), Py_EQ);
+        PyObject *vi = V_ITEM(i);
+        if (vi == NULL) {
+            return NULL;
+        }
+        PyObject *wi = W_ITEM(i);
+        if (wi == NULL) {
+            V_RELEASE(vi);
+            return NULL;
+        }
+        comp = PyObject_RichCompareBool(vi, wi, Py_EQ);
+        V_RELEASE(vi);
+        W_RELEASE(wi);
         if (comp < 0) {
             return NULL;
         }
@@ -413,10 +436,24 @@ record_richcompare(PyObject *v, PyObject *w, int op)
     }
 
     /* Compare the final item again using the proper operator */
-    return PyObject_RichCompare(V_ITEM(i), W_ITEM(i), op);
+    PyObject *vi = V_ITEM(i);
+    if (vi == NULL) {
+        return NULL;
+    }
+    PyObject *wi = W_ITEM(i);
+    if (wi == NULL) {
+        V_RELEASE(vi);
+        return NULL;
+    }
+    PyObject *res = PyObject_RichCompare(vi, wi, op);
+    V_RELEASE(vi);
+    W_RELEASE(wi);
+    return res;
 
 #undef V_ITEM
 #undef W_ITEM
+#undef V_RELEASE
+#undef W_RELEASE
 }
 
 typedef enum item_by_name_result {
