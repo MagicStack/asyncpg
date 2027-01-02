@@ -1327,6 +1327,9 @@ async def _cancel(*, loop, addr, params: _ConnectionParameters,
     try:
         if isinstance(addr, str):
             tr, pr = await loop.create_unix_connection(CancelProto, addr)
+        elif params.ssl and params.ssl_negotiation is SSLNegotiation.direct:
+            tr, pr = await loop.create_connection(
+                CancelProto, *addr, ssl=params.ssl)
         else:
             if params.ssl and params.sslmode != SSLMode.allow:
                 tr, pr = await _create_ssl_connection(

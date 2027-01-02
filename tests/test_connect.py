@@ -2442,6 +2442,18 @@ class TestSSLConnection(BaseTestSSLConnection):
         self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
         self.assertFalse(ctx.check_hostname)
 
+    async def test_direct_tls_cancellation(self):
+        self._allow_plaintext()
+        async with self.connection_proxy(direct=True) as (port, seen):
+            con = await self.connect(
+                host='localhost', port=port, user='ssl_user',
+                ssl='require', direct_tls=True)
+            try:
+                await self._test_cancellation_recovery(con)
+            finally:
+                await con.close()
+            self.assertEqual(seen, [True, True])
+
     async def test_direct_tls_native(self):
         if self.cluster.get_pg_version() < (17, 0):
             self.skipTest('native direct TLS requires PostgreSQL 17+')
